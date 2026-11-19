@@ -1,0 +1,2692 @@
+From 42b452444866429589599dfd5608a8a9e43409e3 Mon Sep 17 00:00:00 2001
+From: QuickTools Dev <dev@example.invalid>
+Date: Sat, 14 Nov 2026 20:27:34 +0800
+Subject: [PATCH] Split single-file plugin into per-feature modules
+
+- web/quick_tools.js is now only the entry that installs modules
+- web/qt/: core, keys, gesture, layout (pure geometry), cutLinks, favMenu,
+  quickConnect, align, stretch
+- extract hold-key gesture helper shared by align and stretch
+- add README, package.json and unit tests for layout.js
+- behaviour and setting ids unchanged
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01294WNpfg9K1SkS2KeQ1Y2L
+---
+ .gitignore             |    2 +
+ README.md              |   78 +++
+ package.json           |    8 +
+ tests/layout.test.mjs  |   95 ++++
+ web/qt/align.js        |   57 ++
+ web/qt/core.js         |  166 ++++++
+ web/qt/cutLinks.js     |  316 ++++++++++++
+ web/qt/favMenu.js      |  294 +++++++++++
+ web/qt/gesture.js      |   86 ++++
+ web/qt/keys.js         |   31 ++
+ web/qt/layout.js       |  149 ++++++
+ web/qt/quickConnect.js |  104 ++++
+ web/qt/stretch.js      |   49 ++
+ web/quick_tools.js     | 1117 ++--------------------------------------
+ 14 files changed, 1465 insertions(+), 1087 deletions(-)
+ create mode 100644 .gitignore
+ create mode 100644 README.md
+ create mode 100644 package.json
+ create mode 100644 tests/layout.test.mjs
+ create mode 100644 web/qt/align.js
+ create mode 100644 web/qt/core.js
+ create mode 100644 web/qt/cutLinks.js
+ create mode 100644 web/qt/favMenu.js
+ create mode 100644 web/qt/gesture.js
+ create mode 100644 web/qt/keys.js
+ create mode 100644 web/qt/layout.js
+ create mode 100644 web/qt/quickConnect.js
+ create mode 100644 web/qt/stretch.js
+
+diff --git a/.gitignore b/.gitignore
+new file mode 100644
+index 0000000..7a60b85
+--- /dev/null
++++ b/.gitignore
+@@ -0,0 +1,2 @@
++__pycache__/
++*.pyc
+diff --git a/README.md b/README.md
+new file mode 100644
+index 0000000..14b37cc
+--- /dev/null
++++ b/README.md
+@@ -0,0 +1,78 @@
++# ComfyUI-QuickTools
++
++纯前端的 ComfyUI 插件（无后端节点），提供五个画布操作。所有快捷键、间距都可在 ComfyUI 设置面板里改（搜索 `QuickTools`）。
++
++## 功能
++
++| 功能 | 操作 | 说明 |
++| --- | --- | --- |
++| 切割连线 | 修饰键（默认 `Ctrl`）+ 右键拖动 | 画白色虚线，扫过的连线实时变亮，松开右键后断开；兼容子图内部 |
++| 收藏节点菜单 | `Q` | 黑色简约菜单，列出节点库里收藏的节点；选中后节点左上角跟随鼠标，左键放置，`Esc` 取消 |
++| 快速连接 | 选中两个节点后按 `F` | 先按端口名称连，再按类型连；两个方向都试，取能连得更多的那个 |
++| 对齐 | 按住 `Alt+Q` 并移动鼠标 | 已排成一竖条/一横条时沿该方向等间距排开；否则向该方向边缘对齐并「挤开」重叠；被完全盖住的节点跟随父节点 |
++| 拉伸 | 按住 `Alt+S` 并移动鼠标 | 上下：统一到最高；左右：统一到最宽 |
++
++## 设置项
++
++| id | 默认值 | 作用 |
++| --- | --- | --- |
++| `QuickTools.Key.FavMenu` | `Q` | 收藏菜单快捷键 |
++| `QuickTools.Key.QuickConnect` | `F` | 快速连接快捷键 |
++| `QuickTools.Key.Align` | `Alt+Q` | 对齐手势快捷键 |
++| `QuickTools.Key.Stretch` | `Alt+S` | 拉伸手势快捷键 |
++| `QuickTools.Cut.Modifier` | `Ctrl` | 切割连线的修饰键（Ctrl / Alt / Shift） |
++| `QuickTools.Align.Gap` | `10` | 对齐时节点间距（等间距排开 / 挤开） |
++| `QuickTools.Align.Threshold` | `40` | 对齐 / 拉伸手势每触发一次所需的鼠标移动距离（px） |
++
++快捷键格式：`Q`、`Alt+Q`、`Ctrl+Shift+E`；留空表示禁用。
++
++## 目录结构
++
++```
++ComfyUI-QuickTools/
++├─ __init__.py            只声明 WEB_DIRECTORY，让 ComfyUI 加载 web/
++├─ web/
++│  ├─ quick_tools.js      入口：按顺序安装各模块、汇总设置项
++│  └─ qt/
++│     ├─ core.js          公共：app 入口、设置读取、快捷键解析、鼠标位置、画布小工具
++│     ├─ keys.js          统一的 keydown 分发（优先级见文件内注释）
++│     ├─ gesture.js       「按住快捷键 + 移动鼠标」手势的公共实现（对齐/拉伸共用）
++│     ├─ layout.js        纯几何计算：挤开、隐藏节点归组、一条判定、等间距排开、对齐计划
++│     ├─ cutLinks.js      功能 1：切割连线
++│     ├─ favMenu.js       功能 2：收藏菜单 + 跟随鼠标放置
++│     ├─ quickConnect.js  功能 3：快速连接
++│     ├─ align.js         功能 4：对齐（取数据 / 写回，计算在 layout.js）
++│     └─ stretch.js       功能 5：拉伸
++├─ tests/layout.test.mjs  layout.js 的单元测试
++└─ package.json           仅用于 `npm test`
++```
++
++约定：
++- 只有 `qt/core.js` 引用 ComfyUI 的 `scripts/app.js`，其它模块都从 `core.js` 取。
++- 功能模块导出 `settings`（设置项）、`install()`（注册事件）、`onKeyDown(e)`（返回 `true` 表示已处理）。
++- 不依赖 ComfyUI 的计算放进 `layout.js`，这样能直接用 node 测。
++
++### 新增一个功能
++
++1. 在 `web/qt/` 新建 `xxx.js`，导出 `settings` / `install` / `onKeyDown`。
++2. 设置 id 加进 `core.js` 的 `K`。
++3. `quick_tools.js` 里 `install()` 并把 `settings` 加进 `registerExtension`。
++4. `keys.js` 里按优先级插入 `onKeyDown`。
++
++## 开发
++
++```bash
++npm test      # 运行 layout.js 的单元测试（需要 Node 18+）
++```
++
++## 用补丁更新
++
++收到 `.patch` 文件后，在插件目录（含 `__init__.py` 的那一层）执行：
++
++```bash
++git apply --check xxx.patch   # 先检查能否应用，不改动文件
++git apply xxx.patch           # 应用
++```
++
++没有 git 时可用 `patch -p1 < xxx.patch`。如果提示空白或换行符不匹配（Windows 常见），加 `--ignore-whitespace`。
++补丁以「上一次交付的版本」为基准，如果你自己改过文件导致应用失败，把改动告诉我即可。
+diff --git a/package.json b/package.json
+new file mode 100644
+index 0000000..8d9f90e
+--- /dev/null
++++ b/package.json
+@@ -0,0 +1,8 @@
++{
++  "name": "comfyui-quicktools",
++  "private": true,
++  "type": "module",
++  "scripts": {
++    "test": "node --test tests/*.test.mjs"
++  }
++}
+diff --git a/tests/layout.test.mjs b/tests/layout.test.mjs
+new file mode 100644
+index 0000000..9a95556
+--- /dev/null
++++ b/tests/layout.test.mjs
+@@ -0,0 +1,95 @@
++import test from "node:test";
++import assert from "node:assert/strict";
++import { groupHidden, isStrip, packStrip, planAlign, separate, stretchTarget } from "../web/qt/layout.js";
++
++// 构造 item：n 是节点占位对象
++const item = (x, y, w, h) => ({ n: { id: Math.random() }, x, y, w, h, nx: x, ny: y });
++const apply = (all, moves) => moves.forEach(({ n, dx, dy }) => {
++    const i = all.find((a) => a.n === n);
++    i.x += dx;
++    i.y += dy;
++});
++const pos = (all) => all.map((i) => [i.x, i.y]);
++
++test("separate：重叠的一组向两侧就近分开，并保持间距", () => {
++    const a = [{ ny: 0, h: 100 }, { ny: 60, h: 100 }];
++    separate(a, "ny", "h", 10);
++    assert.deepEqual(a.map((i) => i.ny), [-25, 85]);
++});
++
++test("groupHidden：被完全盖住的节点归到最外层父节点", () => {
++    const A = item(0, 0, 200, 200);
++    const B = item(10, 10, 100, 100);
++    const C = item(20, 20, 20, 20);
++    const D = item(500, 0, 50, 50);
++    const roots = groupHidden([A, B, C, D]);
++    assert.deepEqual(roots, [A, D]);
++    assert.equal(C.root, A);
++    assert.equal(B.root, A);
++});
++
++test("groupHidden：完全重合时，绘制在上层（顺序靠后）的是父节点", () => {
++    const A = item(0, 0, 100, 100);
++    const B = item(0, 0, 100, 100);
++    const z = new Map([[A.n, 0], [B.n, 1]]);
++    const roots = groupHidden([A, B], z);
++    assert.deepEqual(roots, [B]);
++    assert.equal(A.root, B);
++});
++
++test("isStrip：最宽节点盖住其余节点的水平范围 → 竖条；并排 → 不是", () => {
++    const col = [item(0, 0, 200, 50), item(10, 100, 100, 50), item(150, 200, 40, 50)];
++    assert.equal(isStrip(col, true), true);
++    const row = [item(0, 0, 100, 50), item(300, 0, 100, 50)];
++    assert.equal(isStrip(row, true), false);
++    assert.equal(isStrip(row, false), true);
++});
++
++test("packStrip：往上从最上面起头往下贴；往下从最下面起头往上贴", () => {
++    const mk = () => [item(0, 0, 100, 100), item(0, 300, 100, 80), item(0, 500, 100, 60)];
++    const up = mk();
++    packStrip(up, "up", 10);
++    assert.deepEqual(up.map((i) => i.ny), [0, 110, 200]);
++    const down = mk();
++    packStrip(down, "down", 10);
++    assert.equal(down[2].ny, 500);
++    assert.equal(down[1].ny, 500 - 10 - 80);
++    assert.equal(down[0].ny, 500 - 10 - 80 - 10 - 100);
++});
++
++test("planAlign：竖条里藏着的节点跟随父节点，且重复执行结果不变", () => {
++    const A = item(0, 0, 200, 100);
++    const B = item(10, 300, 150, 80);
++    const H = item(20, 310, 50, 30); // 藏在 B 里面
++    const C = item(0, 500, 200, 60);
++    const all = [A, B, H, C];
++    apply(all, planAlign(all, "up", 10, new Map()));
++    assert.deepEqual(pos(all), [[0, 0], [10, 110], [20, 120], [0, 200]]);
++    apply(all, planAlign(all, "up", 10, new Map()));
++    assert.deepEqual(pos(all), [[0, 0], [10, 110], [20, 120], [0, 200]]);
++});
++
++test("planAlign：散乱节点先边缘对齐，再沿横条等间距排开", () => {
++    const all = [item(0, 0, 100, 100), item(300, 50, 200, 100), item(600, 200, 100, 100)];
++    apply(all, planAlign(all, "up", 10, new Map()));
++    assert.deepEqual(all.map((i) => i.y), [0, 0, 0]);
++    apply(all, planAlign(all, "right", 10, new Map()));
++    assert.deepEqual(all.map((i) => i.x), [280, 390, 600]);
++});
++
++test("planAlign：错开重叠的节点，边缘对齐后挤开", () => {
++    const all = [item(0, 0, 100, 100), item(50, 60, 100, 100)];
++    apply(all, planAlign(all, "left", 10, new Map()));
++    assert.deepEqual(pos(all), [[0, -25], [0, 85]]);
++});
++
++test("planAlign：根节点不足两个时返回 null", () => {
++    const all = [item(0, 0, 100, 100), item(10, 10, 20, 20)];
++    assert.equal(planAlign(all, "up", 10, new Map()), null);
++});
++
++test("stretchTarget：取最大的宽 / 高", () => {
++    const sizes = [[200, 100], [300, 250], [150, 80]];
++    assert.equal(stretchTarget(sizes, 0), 300);
++    assert.equal(stretchTarget(sizes, 1), 250);
++});
+diff --git a/web/qt/align.js b/web/qt/align.js
+new file mode 100644
+index 0000000..147aba0
+--- /dev/null
++++ b/web/qt/align.js
+@@ -0,0 +1,57 @@
++/**
++ * 功能 4：按住 Alt+Q 并向某方向移动鼠标。
++ *   - 已排成一竖条 / 一横条：沿该方向等间距排开
++ *   - 否则：向该方向边缘对齐，重叠的节点自动「挤开」并留出间距
++ *   - 被另一个选中节点完全盖住的节点，跟随盖住它的节点移动
++ * 几何计算全部在 layout.js（纯函数），这里只负责取数据与写回。
++ */
++import { K, KEY_TIP, boundsOf, getGraph, numSetting, selectedNodes, withUndo } from "./core.js";
++import { createHoldGesture, dirOf } from "./gesture.js";
++import { planAlign } from "./layout.js";
++
++export const settings = [
++    {
++        id: K.align,
++        name: "QuickTools：对齐手势快捷键（按住 + 移动鼠标）",
++        type: "text",
++        defaultValue: "Alt+Q",
++        tooltip: KEY_TIP,
++    },
++    {
++        id: K.gap,
++        name: "QuickTools：对齐时的节点间距 (px)（等间距排开 / 挤开）",
++        type: "number",
++        defaultValue: 10,
++        attrs: { min: 0, max: 200, step: 1 },
++    },
++];
++
++function alignNodes(dir) {
++    const nodes = selectedNodes();
++    if (nodes.length < 2) return;
++    const gap = Math.max(0, numSetting(K.gap, 10));
++
++    const zOrder = new Map();
++    (getGraph()?._nodes || []).forEach((n, i) => zOrder.set(n, i));
++
++    const all = nodes.map((n) => {
++        const b = boundsOf(n);
++        return { n, x: b.x, y: b.y, w: b.w, h: b.h, nx: b.x, ny: b.y };
++    });
++
++    const moves = planAlign(all, dir, gap, zOrder);
++    if (!moves) return;
++    for (const { n, dx, dy } of moves) {
++        n.pos[0] += dx;
++        n.pos[1] += dy;
++    }
++}
++
++export const gesture = createHoldGesture({
++    settingId: K.align,
++    defaultCombo: "Alt+Q",
++    onStep: (dx, dy) => withUndo(() => alignNodes(dirOf(dx, dy))),
++});
++
++export const install = () => gesture.install();
++export const onKeyDown = (e) => gesture.onKeyDown(e);
+diff --git a/web/qt/core.js b/web/qt/core.js
+new file mode 100644
+index 0000000..23b3952
+--- /dev/null
++++ b/web/qt/core.js
+@@ -0,0 +1,166 @@
++/**
++ * 公共基础：app / LiteGraph 入口、设置读取、快捷键解析、鼠标位置、画布小工具。
++ * 这里是整个插件里唯一 import ComfyUI 的 app.js 的地方（路径深度只需改这一处）。
++ */
++import { app } from "../../../scripts/app.js";
++
++export { app };
++export const LG = () => globalThis.LiteGraph;
++
++/* ------------------------------------------------------------------ */
++/* 设置项 id                                                           */
++/* ------------------------------------------------------------------ */
++
++export const K = {
++    fav: "QuickTools.Key.FavMenu",
++    connect: "QuickTools.Key.QuickConnect",
++    align: "QuickTools.Key.Align",
++    stretch: "QuickTools.Key.Stretch",
++    cutMod: "QuickTools.Cut.Modifier",
++    gap: "QuickTools.Align.Gap",
++    threshold: "QuickTools.Align.Threshold", // 对齐 / 拉伸手势共用
++};
++
++export function getSetting(id, def) {
++    let v;
++    try {
++        v = app.extensionManager.setting.get(id);
++    } catch {}
++    if (v === undefined || v === null) {
++        try {
++            v = app.ui.settings.getSettingValue(id);
++        } catch {}
++    }
++    return v === undefined || v === null ? def : v;
++}
++
++export function numSetting(id, def) {
++    const n = Number(getSetting(id, def));
++    return Number.isFinite(n) ? n : def;
++}
++
++/* ------------------------------------------------------------------ */
++/* 快捷键解析                                                          */
++/* ------------------------------------------------------------------ */
++
++// "Alt+Q" -> { ctrl, alt, shift, meta, key }
++export function parseCombo(str) {
++    if (!str || typeof str !== "string") return null;
++    const parts = str
++        .split("+")
++        .map((s) => s.trim().toLowerCase())
++        .filter(Boolean);
++    const c = { ctrl: false, alt: false, shift: false, meta: false, key: "" };
++    for (const p of parts) {
++        if (p === "ctrl" || p === "control") c.ctrl = true;
++        else if (p === "alt" || p === "option") c.alt = true;
++        else if (p === "shift") c.shift = true;
++        else if (["meta", "cmd", "command", "win"].includes(p)) c.meta = true;
++        else c.key = p;
++    }
++    return c.key ? c : null;
++}
++
++export function matchCombo(e, c) {
++    if (!c) return false;
++    if (e.ctrlKey !== c.ctrl || e.altKey !== c.alt || e.shiftKey !== c.shift || e.metaKey !== c.meta) return false;
++    const k = c.key;
++    const code = (e.code || "").toLowerCase();
++    if (k.length === 1) {
++        if (/[a-z]/.test(k)) return code === "key" + k; // 用物理键位，避免 Mac 上 Alt+Q 变成 œ
++        if (/[0-9]/.test(k)) return code === "digit" + k || code === "numpad" + k;
++        return e.key === k;
++    }
++    return code === k || (e.key || "").toLowerCase() === k;
++}
++
++export const getCombo = (id, def) => parseCombo(getSetting(id, def));
++
++export const KEY_TIP = "格式如 Q、F、Alt+Q、Ctrl+Shift+E；留空表示禁用";
++
++/* ------------------------------------------------------------------ */
++/* 鼠标位置                                                            */
++/* ------------------------------------------------------------------ */
++
++export const mouse = { x: window.innerWidth / 2, y: window.innerHeight / 2 };
++
++// 必须最先安装，其他模块的 pointermove 才能读到最新位置
++export function installMouseTracker() {
++    window.addEventListener(
++        "pointermove",
++        (e) => {
++            mouse.x = e.clientX;
++            mouse.y = e.clientY;
++        },
++        true
++    );
++}
++
++/* ------------------------------------------------------------------ */
++/* 画布 / 节点小工具                                                    */
++/* ------------------------------------------------------------------ */
++
++export function getCanvasEl() {
++    return app.canvas?.canvas;
++}
++
++export function getGraph() {
++    return app.canvas?.graph ?? app.graph;
++}
++
++export function clientToGraph(cx, cy) {
++    const c = app.canvas;
++    const rect = c.canvas.getBoundingClientRect();
++    const ds = c.ds;
++    return [(cx - rect.left) / ds.scale - ds.offset[0], (cy - rect.top) / ds.scale - ds.offset[1]];
++}
++
++export function toast(detail, severity = "warn") {
++    try {
++        app.extensionManager.toast.add({ severity, summary: "QuickTools", detail, life: 2500 });
++    } catch {
++        console.log("[QuickTools]", detail);
++    }
++}
++
++export function isTyping(e) {
++    const t = e.target;
++    if (!t || !t.tagName) return false;
++    const tag = t.tagName;
++    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || t.isContentEditable;
++}
++
++export function swallow(e) {
++    e.preventDefault();
++    e.stopImmediatePropagation();
++}
++
++// 把一次修改包成一个撤销步骤
++export function withUndo(fn) {
++    const graph = getGraph();
++    graph.beforeChange?.();
++    try {
++        fn();
++    } finally {
++        graph.afterChange?.();
++        app.canvas.setDirty(true, true);
++    }
++}
++
++export function selectedNodes() {
++    return Object.values(app.canvas?.selected_nodes || {}).filter((n) => n && n.pos);
++}
++
++export function titleH(node) {
++    const mode = node.constructor?.title_mode ?? node.title_mode;
++    return mode === LG().NO_TITLE ? 0 : LG().NODE_TITLE_HEIGHT ?? 30;
++}
++
++// 节点的可视矩形（含标题栏）
++export function boundsOf(node) {
++    const th = titleH(node);
++    const collapsed = !!node.flags?.collapsed;
++    const w = collapsed ? node._collapsed_width || LG().NODE_COLLAPSED_WIDTH || 80 : node.size[0];
++    const h = collapsed ? th : node.size[1] + th;
++    return { x: node.pos[0], y: node.pos[1] - th, w, h };
++}
+diff --git a/web/qt/cutLinks.js b/web/qt/cutLinks.js
+new file mode 100644
+index 0000000..e3b4b7e
+--- /dev/null
++++ b/web/qt/cutLinks.js
+@@ -0,0 +1,316 @@
++/**
++ * 功能 1：修饰键（默认 Ctrl）+ 右键拖动画切割线，松开后切断沿途连线。
++ * 切割线扫过的连线会实时变亮；兼容子图内部（含子图输入 / 输出节点）。
++ */
++import { K, LG, app, clientToGraph, getCanvasEl, getGraph, getSetting, swallow, withUndo } from "./core.js";
++
++// hits: 切割线扫过的连线 id -> { link, bright(高亮颜色) }
++const cut = { active: false, pts: [], overlay: null, ctx: null, endedAt: 0, hits: new Map() };
++
++export const settings = [
++    {
++        id: K.cutMod,
++        name: "QuickTools：切割连线修饰键（+ 右键拖动）",
++        type: "combo",
++        options: ["Ctrl", "Alt", "Shift"],
++        defaultValue: "Ctrl",
++    },
++];
++
++function cutModHeld(e) {
++    const m = getSetting(K.cutMod, "Ctrl");
++    if (m === "Alt") return e.altKey;
++    if (m === "Shift") return e.shiftKey;
++    return e.ctrlKey;
++}
++
++/* ------------------------------------------------------------------ */
++/* 切割线（屏幕上的白色虚线）                                             */
++/* ------------------------------------------------------------------ */
++
++function startOverlay() {
++    const o = document.createElement("canvas");
++    o.width = window.innerWidth;
++    o.height = window.innerHeight;
++    Object.assign(o.style, {
++        position: "fixed",
++        left: "0",
++        top: "0",
++        width: "100vw",
++        height: "100vh",
++        pointerEvents: "none",
++        zIndex: "9999",
++    });
++    document.body.appendChild(o);
++    cut.overlay = o;
++    cut.ctx = o.getContext("2d");
++}
++
++function drawOverlay() {
++    const { ctx, overlay, pts } = cut;
++    if (!ctx) return;
++    ctx.clearRect(0, 0, overlay.width, overlay.height);
++    ctx.beginPath();
++    pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
++    ctx.strokeStyle = "#ffffff";
++    ctx.lineWidth = 2;
++    ctx.setLineDash([6, 4]);
++    ctx.shadowColor = "rgba(0,0,0,0.7)"; // 浅色背景下也能看清
++    ctx.shadowBlur = 2;
++    ctx.stroke();
++}
++
++/* ------------------------------------------------------------------ */
++/* 几何：线段相交 / 估算连线折线（仅在拿不到 Path2D 时兜底）                */
++/* ------------------------------------------------------------------ */
++
++function segIntersect(p1, p2, p3, p4) {
++    const rx = p2[0] - p1[0],
++        ry = p2[1] - p1[1];
++    const sx = p4[0] - p3[0],
++        sy = p4[1] - p3[1];
++    const d = rx * sy - ry * sx;
++    if (d === 0) return false;
++    const qx = p3[0] - p1[0],
++        qy = p3[1] - p1[1];
++    const t = (qx * sy - qy * sx) / d;
++    const u = (qx * ry - qy * rx) / d;
++    return t >= 0 && t <= 1 && u >= 0 && u <= 1;
++}
++
++// 按当前连线渲染模式，估算一条连线的折线路径（图坐标）
++function linkPath(a, b, mode) {
++    const lg = LG();
++    if (mode === lg.LINEAR_LINK) {
++        return [a, [a[0] + 15, a[1]], [b[0] - 15, b[1]], b];
++    }
++    if (mode === lg.STRAIGHT_LINK) {
++        const mx = (a[0] + b[0]) / 2;
++        return [a, [a[0] + 10, a[1]], [mx, a[1]], [mx, b[1]], [b[0] - 10, b[1]], b];
++    }
++    const dist = Math.hypot(b[0] - a[0], b[1] - a[1]);
++    const c1 = [a[0] + dist * 0.25, a[1]];
++    const c2 = [b[0] - dist * 0.25, b[1]];
++    const out = [];
++    const N = 32;
++    for (let i = 0; i <= N; i++) {
++        const t = i / N,
++            m = 1 - t;
++        out.push([
++            m * m * m * a[0] + 3 * m * m * t * c1[0] + 3 * m * t * t * c2[0] + t * t * t * b[0],
++            m * m * m * a[1] + 3 * m * m * t * c1[1] + 3 * m * t * t * c2[1] + t * t * t * b[1],
++        ]);
++    }
++    return out;
++}
++
++/* ------------------------------------------------------------------ */
++/* 连线命中检测 / 高亮 / 断开（兼容子图的输入输出节点）                     */
++/* ------------------------------------------------------------------ */
++
++let scratchCtx = null;
++function getScratch() {
++    if (!scratchCtx) scratchCtx = document.createElement("canvas").getContext("2d");
++    return scratchCtx;
++}
++
++// 当前画布上正在渲染的连线（子图内部同样适用，包括连到子图输入/输出的线）
++function visibleLinks() {
++    const out = [];
++    const set = app.canvas?.renderedPaths;
++    if (!set || typeof set[Symbol.iterator] !== "function") return out;
++    for (const seg of set) {
++        if (seg && seg.origin_id !== undefined && seg.target_id !== undefined) out.push(seg);
++    }
++    return out;
++}
++
++function liveLink(link) {
++    const links = getGraph()?.links;
++    if (!links) return false;
++    return links instanceof Map ? links.get(link.id) === link : links[link.id] === link;
++}
++
++function parseColor(c) {
++    if (typeof c !== "string") return null;
++    let m = c.trim().match(/^#([0-9a-f]{3})$/i);
++    if (m) return m[1].split("").map((h) => parseInt(h + h, 16));
++    m = c.trim().match(/^#([0-9a-f]{6})/i);
++    if (m) return [0, 2, 4].map((i) => parseInt(m[1].slice(i, i + 2), 16));
++    m = c.match(/rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/i);
++    if (m) return [+m[1], +m[2], +m[3]];
++    return null;
++}
++
++function lighten(c) {
++    const rgb = parseColor(c);
++    if (!rgb) return "#ffffff";
++    return "rgb(" + rgb.map((v) => Math.round(v + (255 - v) * 0.6)).join(",") + ")";
++}
++
++function markHit(link) {
++    if (cut.hits.has(link.id)) return;
++    const canvas = app.canvas;
++    const typeColor = canvas.constructor?.link_type_colors?.[link.type];
++    const base = link.color || typeColor || canvas.default_link_color;
++    cut.hits.set(link.id, { link, bright: lighten(base) });
++    canvas.setDirty(true, true);
++}
++
++function restoreHits() {
++    app.canvas?.setDirty(true, true);
++}
++
++// 新版前端渲染连线时不读取 link.color，只认 renderLink 的 color 参数，
++// 所以包一层 renderLink：被切割线扫到的连线用更亮的颜色绘制（仍在节点下方，无需改动数据）
++function installLinkHook() {
++    const canvas = app.canvas;
++    if (!canvas || canvas.__qtLinkHook || typeof canvas.renderLink !== "function") return;
++    const orig = canvas.renderLink;
++    canvas.renderLink = function (ctx, a, b, link, skip_border, flow, color, ...rest) {
++        if (link && cut.hits.size && (color === null || color === undefined)) {
++            const h = cut.hits.get(link.id);
++            if (h) color = h.bright;
++        }
++        return orig.call(this, ctx, a, b, link, skip_border, flow, color, ...rest);
++    };
++    canvas.__qtLinkHook = true;
++}
++
++// 兜底：没有 Path2D 时按两端节点位置估算折线（只适用于普通节点之间的线）
++function fallbackHit(link, p, q) {
++    const graph = getGraph();
++    const o = graph.getNodeById(link.origin_id);
++    const t = graph.getNodeById(link.target_id);
++    if (!o || !t) return false;
++    const a = o.getConnectionPos(false, link.origin_slot, [0, 0]);
++    const b = t.getConnectionPos(true, link.target_slot, [0, 0]);
++    if (!a || !b) return false;
++    const path = linkPath([a[0], a[1]], [b[0], b[1]], app.canvas.links_render_mode);
++    for (let i = 0; i < path.length - 1; i++) {
++        if (segIntersect(path[i], path[i + 1], p, q)) return true;
++    }
++    return false;
++}
++
++// 检测图坐标系下线段 p→q 经过了哪些连线
++function hitSegment(p, q) {
++    const canvas = app.canvas;
++    if (canvas.links_render_mode === LG().HIDDEN_LINK) return;
++    const ctx = getScratch();
++    ctx.lineWidth = (canvas.connections_width || 3) + 7;
++    const n = Math.max(1, Math.ceil(Math.hypot(q[0] - p[0], q[1] - p[1]) / 3));
++
++    for (const link of visibleLinks()) {
++        if (cut.hits.has(link.id)) continue;
++        let hit = false;
++        if (link.path) {
++            for (let i = 0; i <= n && !hit; i++) {
++                const t = i / n;
++                hit = ctx.isPointInStroke(link.path, p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t);
++            }
++        } else {
++            hit = fallbackHit(link, p, q);
++        }
++        if (hit) markHit(link);
++    }
++}
++
++function disconnectLink(graph, link) {
++    const target = graph.getNodeById(link.target_id);
++    if (target) {
++        target.disconnectInput(link.target_slot); // 起点是子图输入时同样由它处理
++        return;
++    }
++    // 目标是子图的输出节点
++    const slot = graph.outputNode?.slots?.[link.target_slot];
++    if (slot?.disconnect) {
++        slot.disconnect();
++        return;
++    }
++    graph.removeLink?.(link.id);
++}
++
++function endCut(doCut) {
++    if (!cut.active) return;
++    cut.active = false;
++    cut.endedAt = performance.now();
++    cut.overlay?.remove();
++    cut.overlay = null;
++    cut.ctx = null;
++    cut.pts = [];
++
++    const links = [...cut.hits.values()].map((h) => h.link);
++    cut.hits.clear();
++    restoreHits();
++
++    if (!doCut || !links.length) return;
++    const graph = getGraph();
++    withUndo(() => {
++        for (const link of links) {
++            if (liveLink(link)) disconnectLink(graph, link);
++        }
++    });
++}
++
++/* ------------------------------------------------------------------ */
++/* 事件注册                                                            */
++/* ------------------------------------------------------------------ */
++
++export function install() {
++    window.addEventListener(
++        "pointerdown",
++        (e) => {
++            if (e.button === 2 && cutModHeld(e) && e.target === getCanvasEl()) {
++                swallow(e);
++                cut.active = true;
++                cut.pts = [[e.clientX, e.clientY]];
++                cut.hits.clear();
++                installLinkHook();
++                startOverlay();
++            }
++        },
++        true
++    );
++
++    window.addEventListener(
++        "pointermove",
++        (e) => {
++            if (!cut.active) return;
++            const last = cut.pts[cut.pts.length - 1];
++            if (Math.hypot(e.clientX - last[0], e.clientY - last[1]) >= 3) {
++                cut.pts.push([e.clientX, e.clientY]);
++                drawOverlay();
++                hitSegment(clientToGraph(last[0], last[1]), clientToGraph(e.clientX, e.clientY));
++            }
++        },
++        true
++    );
++
++    window.addEventListener(
++        "pointerup",
++        (e) => {
++            if (cut.active && e.button === 2) {
++                swallow(e);
++                endCut(true);
++            }
++        },
++        true
++    );
++
++    window.addEventListener("pointercancel", () => endCut(false), true);
++    window.addEventListener("blur", () => endCut(false));
++
++    // 吞掉切割过程中产生的兼容鼠标事件和右键菜单
++    for (const type of ["mousedown", "mouseup", "auxclick", "contextmenu"]) {
++        window.addEventListener(
++            type,
++            (e) => {
++                if (cut.active || performance.now() - cut.endedAt < 400) {
++                    if (type === "contextmenu" || e.button === 2) swallow(e);
++                }
++            },
++            true
++        );
++    }
++}
+diff --git a/web/qt/favMenu.js b/web/qt/favMenu.js
+new file mode 100644
+index 0000000..f3fd3f7
+--- /dev/null
++++ b/web/qt/favMenu.js
+@@ -0,0 +1,294 @@
++/**
++ * 功能 2：Q 键弹出「收藏节点」简约菜单；选择后节点左上角跟随鼠标，左键点击放置。
++ */
++import {
++    K,
++    KEY_TIP,
++    LG,
++    app,
++    clientToGraph,
++    getCombo,
++    getGraph,
++    matchCombo,
++    mouse,
++    swallow,
++    titleH,
++    toast,
++} from "./core.js";
++
++export const settings = [
++    {
++        id: K.fav,
++        name: "QuickTools：收藏节点菜单快捷键",
++        type: "text",
++        defaultValue: "Q",
++        tooltip: KEY_TIP,
++    },
++];
++
++const placing = { node: null, pending: false };
++let menuEl = null;
++let menuItems = []; // { type, el }
++let menuActive = 0;
++
++/* ------------------------------------------------------------------ */
++/* 收藏数据                                                            */
++/* ------------------------------------------------------------------ */
++
++function getBookmarks() {
++    const keys = ["Comfy.NodeLibrary.Bookmarks.V2", "Comfy.NodeLibrary.Bookmarks"];
++    for (const key of keys) {
++        let v;
++        try {
++            v = app.extensionManager.setting.get(key);
++        } catch {}
++        if (!v) {
++            try {
++                v = app.ui.settings.getSettingValue(key);
++            } catch {}
++        }
++        if (Array.isArray(v) && v.length) return v;
++    }
++    return [];
++}
++
++function collectFavorites() {
++    const groups = new Map();
++    const reg = LG().registered_node_types || {};
++    for (const b of getBookmarks()) {
++        if (typeof b !== "string" || b.endsWith("/")) continue; // 跳过文件夹条目
++        const i = b.lastIndexOf("/");
++        const folder = i >= 0 ? b.slice(0, i) : "";
++        const type = i >= 0 ? b.slice(i + 1) : b;
++        const cls = reg[type];
++        if (!cls) continue; // 节点未安装
++        const title = cls.title || cls.display_name || type;
++        if (!groups.has(folder)) groups.set(folder, []);
++        groups.get(folder).push({ type, title });
++    }
++    return [...groups.entries()].sort((a, b) => (a[0] === "" ? -1 : b[0] === "" ? 1 : 0));
++}
++
++/* ------------------------------------------------------------------ */
++/* 菜单                                                                */
++/* ------------------------------------------------------------------ */
++
++function setActive(i) {
++    if (!menuItems.length) return;
++    menuActive = (i + menuItems.length) % menuItems.length;
++    menuItems.forEach((it, idx) => {
++        it.el.style.background = idx === menuActive ? "#262626" : "transparent";
++    });
++    menuItems[menuActive].el.scrollIntoView({ block: "nearest" });
++}
++
++function closeMenu() {
++    menuEl?.remove();
++    menuEl = null;
++    menuItems = [];
++}
++
++function openMenu() {
++    closeMenu();
++
++    const el = document.createElement("div");
++    Object.assign(el.style, {
++        position: "fixed",
++        zIndex: "10000",
++        minWidth: "200px",
++        maxWidth: "320px",
++        maxHeight: "60vh",
++        overflowY: "auto",
++        background: "#000",
++        border: "1px solid #333",
++        borderRadius: "6px",
++        padding: "4px",
++        boxShadow: "0 6px 24px rgba(0,0,0,.6)",
++        font: "13px/1.4 system-ui, sans-serif",
++        color: "#ddd",
++        userSelect: "none",
++    });
++
++    const groups = collectFavorites();
++    if (!groups.length) {
++        const empty = document.createElement("div");
++        empty.textContent = "暂无收藏节点（在节点库中点星标/书签收藏）";
++        Object.assign(empty.style, { padding: "8px 10px", color: "#888" });
++        el.appendChild(empty);
++    }
++
++    for (const [folder, list] of groups) {
++        if (folder) {
++            const h = document.createElement("div");
++            h.textContent = folder;
++            Object.assign(h.style, { padding: "6px 10px 2px", fontSize: "11px", color: "#777" });
++            el.appendChild(h);
++        }
++        for (const { type, title } of list) {
++            const row = document.createElement("div");
++            row.textContent = title;
++            row.title = type;
++            Object.assign(row.style, {
++                padding: "5px 10px",
++                borderRadius: "4px",
++                cursor: "pointer",
++                whiteSpace: "nowrap",
++                overflow: "hidden",
++                textOverflow: "ellipsis",
++            });
++            const idx = menuItems.length;
++            row.addEventListener("mouseenter", () => setActive(idx));
++            row.addEventListener("click", () => addNodeFromMenu(type));
++            el.appendChild(row);
++            menuItems.push({ type, el: row });
++        }
++    }
++
++    document.body.appendChild(el);
++    menuEl = el;
++
++    const w = el.offsetWidth,
++        h = el.offsetHeight;
++    el.style.left = Math.max(8, Math.min(mouse.x, window.innerWidth - w - 8)) + "px";
++    el.style.top = Math.max(8, Math.min(mouse.y, window.innerHeight - h - 8)) + "px";
++    setActive(0);
++}
++
++/* ------------------------------------------------------------------ */
++/* 放置：节点左上角跟随鼠标，左键放下                                      */
++/* ------------------------------------------------------------------ */
++
++// 让节点左上角（含标题栏）跟随鼠标
++function followMouse(cx, cy) {
++    const n = placing.node;
++    if (!n) return;
++    const [gx, gy] = clientToGraph(cx, cy);
++    n.pos[0] = gx;
++    n.pos[1] = gy + titleH(n);
++    app.canvas.setDirty(true, true);
++}
++
++function startPlacing(node) {
++    getGraph().add(node);
++    placing.node = node;
++    followMouse(mouse.x, mouse.y);
++}
++
++function finishPlacing(e) {
++    const node = placing.node;
++    if (!node) return;
++    followMouse(e.clientX, e.clientY);
++    placing.node = null;
++    placing.pending = true;
++    setTimeout(() => (placing.pending = false), 500);
++    const canvas = app.canvas;
++    canvas.deselectAll?.();
++    if (canvas.selectNode) canvas.selectNode(node);
++    else canvas.select?.(node);
++    getGraph().afterChange?.();
++    canvas.setDirty(true, true);
++}
++
++function cancelPlacing() {
++    const node = placing.node;
++    if (!node) return;
++    placing.node = null;
++    getGraph().remove(node);
++    app.canvas.setDirty(true, true);
++}
++
++function addNodeFromMenu(type) {
++    closeMenu();
++    const node = LG().createNode(type);
++    if (!node) {
++        toast(`无法创建节点：${type}`);
++        return;
++    }
++    startPlacing(node);
++}
++
++/* ------------------------------------------------------------------ */
++/* 对外接口                                                            */
++/* ------------------------------------------------------------------ */
++
++/**
++ * 菜单打开 / 放置中时，键盘由这里独占（Esc、方向键、回车等）。
++ * 处于这两种状态时返回 true，调用方不再继续分发。
++ */
++export function onModalKey(e) {
++    if (placing.node) {
++        if (e.code === "Escape") {
++            swallow(e);
++            cancelPlacing();
++        }
++        return true;
++    }
++    if (menuEl) {
++        if (e.code === "Escape" || matchCombo(e, getCombo(K.fav, "Q"))) {
++            swallow(e);
++            closeMenu();
++        } else if (e.code === "ArrowDown") {
++            swallow(e);
++            setActive(menuActive + 1);
++        } else if (e.code === "ArrowUp") {
++            swallow(e);
++            setActive(menuActive - 1);
++        } else if (e.code === "Enter" || e.code === "NumpadEnter") {
++            swallow(e);
++            if (menuItems[menuActive]) addNodeFromMenu(menuItems[menuActive].type);
++        }
++        return true;
++    }
++    return false;
++}
++
++// 打开菜单的快捷键（覆盖默认的「队列侧边栏」快捷键）
++export function onKeyDown(e) {
++    if (!matchCombo(e, getCombo(K.fav, "Q"))) return false;
++    swallow(e);
++    if (!e.repeat) openMenu();
++    return true;
++}
++
++export function install() {
++    window.addEventListener(
++        "pointermove",
++        (e) => {
++            if (placing.node) followMouse(e.clientX, e.clientY);
++        },
++        true
++    );
++
++    // 放置模式：左键按下即放置，并吞掉这次点击的后续事件
++    window.addEventListener(
++        "pointerdown",
++        (e) => {
++            if (placing.node && e.button === 0) {
++                swallow(e);
++                finishPlacing(e);
++            }
++        },
++        true
++    );
++    for (const type of ["mousedown", "pointerup", "mouseup", "click"]) {
++        window.addEventListener(
++            type,
++            (e) => {
++                if (placing.pending && e.button === 0) {
++                    swallow(e);
++                    if (type === "click") placing.pending = false;
++                }
++            },
++            true
++        );
++    }
++
++    // 点击菜单外部关闭
++    window.addEventListener(
++        "pointerdown",
++        (e) => {
++            if (menuEl && !menuEl.contains(e.target)) closeMenu();
++        },
++        true
++    );
++}
+diff --git a/web/qt/gesture.js b/web/qt/gesture.js
+new file mode 100644
+index 0000000..765d246
+--- /dev/null
++++ b/web/qt/gesture.js
+@@ -0,0 +1,86 @@
++/**
++ * “按住快捷键 + 移动鼠标”手势的公共实现（对齐 / 拉伸共用）。
++ *
++ * 用法：
++ *   const g = createHoldGesture({ settingId, defaultCombo, onStep(dx, dy) {...} });
++ *   g.install();                // 注册 pointermove / keyup / blur
++ *   g.onKeyDown(e)              // 在统一的 keydown 分发里调用，命中返回 true
++ */
++import { K, getCombo, matchCombo, mouse, numSetting, selectedNodes, swallow } from "./core.js";
++
++export function createHoldGesture({ settingId, defaultCombo, onStep }) {
++    const st = { active: false, combo: null, code: "", ox: 0, oy: 0 };
++
++    return {
++        get active() {
++            return st.active;
++        },
++
++        // 按下快捷键：至少选中两个节点才开始；按住期间屏蔽按键重复
++        onKeyDown(e) {
++            const combo = getCombo(settingId, defaultCombo);
++            if (!matchCombo(e, combo)) return false;
++            swallow(e);
++            if (!e.repeat && !st.active && selectedNodes().length >= 2) {
++                st.active = true;
++                st.combo = combo;
++                st.code = e.code;
++                st.ox = mouse.x;
++                st.oy = mouse.y;
++            }
++            return true;
++        },
++
++        onKeyUp(e) {
++            if (!st.active) return;
++            const c = st.combo;
++            if (
++                e.code === st.code ||
++                e.altKey !== c.alt ||
++                e.ctrlKey !== c.ctrl ||
++                e.shiftKey !== c.shift ||
++                e.metaKey !== c.meta
++            ) {
++                st.active = false;
++                swallow(e); // 避免松开 Alt 时浏览器菜单栏获得焦点
++            }
++        },
++
++        // 鼠标每移动超过阈值触发一次 onStep(dx, dy)
++        onMove(e) {
++            if (!st.active) return;
++            const dx = e.clientX - st.ox;
++            const dy = e.clientY - st.oy;
++            if (Math.hypot(dx, dy) >= Math.max(5, numSetting(K.threshold, 40))) {
++                st.ox = e.clientX;
++                st.oy = e.clientY;
++                onStep(dx, dy);
++            }
++        },
++
++        cancel() {
++            st.active = false;
++        },
++
++        install() {
++            window.addEventListener("pointermove", (e) => this.onMove(e), true);
++            window.addEventListener("keyup", (e) => this.onKeyUp(e), true);
++            window.addEventListener("blur", () => this.cancel());
++        },
++    };
++}
++
++// 对齐 / 拉伸共用的设置项
++export const gestureSettings = [
++    {
++        id: K.threshold,
++        name: "QuickTools：对齐 / 拉伸手势触发所需的鼠标移动距离 (px)",
++        type: "number",
++        defaultValue: 40,
++        attrs: { min: 5, max: 400, step: 5 },
++    },
++];
++
++// 由鼠标位移得到方向 / 轴
++export const dirOf = (dx, dy) => (Math.abs(dx) >= Math.abs(dy) ? (dx < 0 ? "left" : "right") : dy < 0 ? "up" : "down");
++export const axisOf = (dx, dy) => (Math.abs(dx) >= Math.abs(dy) ? "w" : "h");
+diff --git a/web/qt/keys.js b/web/qt/keys.js
+new file mode 100644
+index 0000000..9bd0204
+--- /dev/null
++++ b/web/qt/keys.js
+@@ -0,0 +1,31 @@
++/**
++ * 统一的键盘分发：所有 keydown 只在这里监听一次，按优先级交给各功能模块。
++ * 各模块的 onKeyDown / onModalKey 返回 true 表示“已处理，不再往下分发”。
++ */
++import { isTyping } from "./core.js";
++import * as align from "./align.js";
++import * as favMenu from "./favMenu.js";
++import * as quickConnect from "./quickConnect.js";
++import * as stretch from "./stretch.js";
++
++export function installKeys() {
++    window.addEventListener(
++        "keydown",
++        (e) => {
++            // 1. 放置中 / 菜单打开：键盘独占
++            if (favMenu.onModalKey(e)) return;
++
++            // 2. 在输入框里打字时不触发任何快捷键
++            if (isTyping(e)) return;
++
++            // 3. 手势类（按住 + 移动鼠标）
++            if (align.onKeyDown(e)) return;
++            if (stretch.onKeyDown(e)) return;
++
++            // 4. 一次性快捷键
++            if (favMenu.onKeyDown(e)) return;
++            quickConnect.onKeyDown(e);
++        },
++        true
++    );
++}
+diff --git a/web/qt/layout.js b/web/qt/layout.js
+new file mode 100644
+index 0000000..561def2
+--- /dev/null
++++ b/web/qt/layout.js
+@@ -0,0 +1,149 @@
++/**
++ * 纯几何计算（不依赖 ComfyUI / 浏览器，可直接用 node 单测）。
++ *
++ * item 约定：{ n, x, y, w, h, nx, ny }
++ *   n      对应的节点对象（仅用来比较绘制顺序，可为任意对象）
++ *   x,y,w,h 当前可视矩形（含标题栏）
++ *   nx,ny  计算出的目标左上角
++ */
++
++/**
++ * 一维“挤开”：items 沿 k 轴（尺寸为 sz）保持顺序，相邻至少间隔 gap，
++ * 并使总位移最小（重叠的一组会向两侧各自就近分开）。
++ */
++export function separate(items, k, sz, gap) {
++    const sorted = [...items].sort((a, b) => a[k] - b[k]);
++    const clusters = [];
++    const recalc = (c) => {
++        const last = c.items[c.items.length - 1];
++        c.total = last.off + last.it[sz];
++        c.pos = c.items.reduce((s, e) => s + (e.it[k] - e.off), 0) / c.items.length;
++    };
++    for (const it of sorted) {
++        const c = { items: [{ it, off: 0 }] };
++        recalc(c);
++        clusters.push(c);
++        while (clusters.length > 1) {
++            const cur = clusters[clusters.length - 1];
++            const prev = clusters[clusters.length - 2];
++            if (prev.pos + prev.total + gap <= cur.pos) break;
++            for (const e of cur.items) {
++                e.off += prev.total + gap;
++                prev.items.push(e);
++            }
++            clusters.pop();
++            recalc(prev);
++        }
++    }
++    const result = new Map();
++    for (const c of clusters) for (const e of c.items) result.set(e.it, c.pos + e.off);
++    for (const [it, v] of result) it[k] = v;
++}
++
++/**
++ * 找出被其他 item 完全盖住的“隐藏节点”。
++ * zOrder: Map(节点 -> 绘制顺序)，两者完全重合时，后绘制（在上层）的算父节点。
++ * 返回根 item 列表；每个 item 会得到 parent / root 字段。
++ */
++export function groupHidden(items, zOrder = new Map()) {
++    const T = 1; // 容差，避免 1px 误差
++    const inside = (a, b) => b.x >= a.x - T && b.y >= a.y - T && b.x + b.w <= a.x + a.w + T && b.y + b.h <= a.y + a.h + T;
++    const covers = (a, b) => inside(a, b) && (!inside(b, a) || (zOrder.get(a.n) ?? 0) > (zOrder.get(b.n) ?? 0));
++
++    for (const b of items) {
++        let p = null;
++        for (const a of items) {
++            if (a === b || !covers(a, b)) continue;
++            if (!p || a.w * a.h < p.w * p.h) p = a; // 选面积最小的盖住者
++        }
++        b.parent = p;
++    }
++    const roots = [];
++    for (const b of items) {
++        let r = b;
++        for (let guard = 0; r.parent && guard < 1000; guard++) r = r.parent;
++        b.root = r;
++        if (r === b) roots.push(b);
++    }
++    return roots;
++}
++
++/** 是否排成“一条”：取最宽（竖条）/最高（横条）的 item，其余都落在它的范围内。 */
++export function isStrip(roots, vertical) {
++    const lo = vertical ? "x" : "y";
++    const sz = vertical ? "w" : "h";
++    const W = roots.reduce((m, i) => (i[sz] > m[sz] ? i : m));
++    return roots.every((i) => i[lo] >= W[lo] - 1 && i[lo] + i[sz] <= W[lo] + W[sz] + 1);
++}
++
++/** 等间距排开：往 dir 方向靠，以该方向最靠边的 item 为起点依次贴紧。 */
++export function packStrip(roots, dir, gap) {
++    const vertical = dir === "up" || dir === "down";
++    const pos = vertical ? "y" : "x";
++    const sz = vertical ? "h" : "w";
++    const k = vertical ? "ny" : "nx";
++    const sorted = [...roots].sort((a, b) => a[pos] - b[pos]);
++    if (dir === "up" || dir === "left") {
++        let cur = sorted[0][pos];
++        for (const it of sorted) {
++            it[k] = cur;
++            cur += it[sz] + gap;
++        }
++    } else {
++        let cur = Math.max(...sorted.map((i) => i[pos] + i[sz]));
++        for (let j = sorted.length - 1; j >= 0; j--) {
++            const it = sorted[j];
++            it[k] = cur - it[sz];
++            cur = it[k] - gap;
++        }
++    }
++}
++
++/** 向 dir 方向的边缘对齐（以最靠该方向的 item 为基准）。 */
++export function alignToEdge(items, dir) {
++    if (dir === "left") {
++        const t = Math.min(...items.map((i) => i.x));
++        items.forEach((i) => (i.nx = t));
++    } else if (dir === "right") {
++        const t = Math.max(...items.map((i) => i.x + i.w));
++        items.forEach((i) => (i.nx = t - i.w));
++    } else if (dir === "up") {
++        const t = Math.min(...items.map((i) => i.y));
++        items.forEach((i) => (i.ny = t));
++    } else {
++        const t = Math.max(...items.map((i) => i.y + i.h));
++        items.forEach((i) => (i.ny = t - i.h));
++    }
++}
++
++/**
++ * 对齐总入口。
++ *  - 已排成一竖条/一横条（沿 dir 方向）：等间距排开
++ *  - 否则：边缘对齐 + 挤开重叠
++ *  - 被盖住的隐藏节点不参与计算，跟随父节点平移
++ * 返回 [{ n, dx, dy }]（每个节点需要平移的量）；不足两个有效节点时返回 null。
++ */
++export function planAlign(all, dir, gap, zOrder) {
++    const roots = groupHidden(all, zOrder);
++    if (roots.length < 2) return null;
++
++    const vertical = dir === "up" || dir === "down";
++    if (isStrip(roots, vertical)) {
++        packStrip(roots, dir, gap);
++    } else {
++        alignToEdge(roots, dir);
++        // 左右对齐时在竖直方向挤开，上下对齐时在水平方向挤开
++        if (vertical) separate(roots, "nx", "w", gap);
++        else separate(roots, "ny", "h", gap);
++    }
++
++    return all.map((i) => ({ n: i.n, dx: i.root.nx - i.root.x, dy: i.root.ny - i.root.y }));
++}
++
++/**
++ * 拉伸：把 sizes 里 idx 维度（0=宽 1=高）统一到最大值。
++ * sizes: [[w,h], ...]；返回目标值。
++ */
++export function stretchTarget(sizes, idx) {
++    return Math.max(...sizes.map((s) => s[idx]));
++}
+diff --git a/web/qt/quickConnect.js b/web/qt/quickConnect.js
+new file mode 100644
+index 0000000..98fbe81
+--- /dev/null
++++ b/web/qt/quickConnect.js
+@@ -0,0 +1,104 @@
++/**
++ * 功能 3：选中两个节点后按 F 快速连接（先按端口名称，再按类型）。
++ */
++import { K, KEY_TIP, LG, getCombo, matchCombo, selectedNodes, swallow, toast, withUndo } from "./core.js";
++
++export const settings = [
++    {
++        id: K.connect,
++        name: "QuickTools：快速连接快捷键（选中两个节点时）",
++        type: "text",
++        defaultValue: "F",
++        tooltip: KEY_TIP,
++    },
++];
++
++const typeOf = (s) => String(s?.type ?? "*");
++const isWild = (t) => t === "*" || t === "";
++
++function compatible(a, b) {
++    const lg = LG();
++    if (lg?.isValidConnection) return lg.isValidConnection(a, b);
++    return a === b || isWild(a) || isWild(b);
++}
++
++// 计算 src → dst 的连接方案；score 用来比较两个方向哪个更合适
++function planConnections(src, dst) {
++    const outs = src.outputs || [];
++    const ins = dst.inputs || [];
++    const usedIn = new Set();
++    const usedOut = new Set();
++    const plan = [];
++    let nameCnt = 0;
++    let typeCnt = 0;
++    const free = (i) => ins[i].link == null && !usedIn.has(i);
++
++    // 第一轮：端口名称相同（忽略大小写）
++    outs.forEach((o, oi) => {
++        const on = String(o.name ?? "").toLowerCase();
++        const ii = ins.findIndex(
++            (inp, i) => free(i) && String(inp.name ?? "").toLowerCase() === on && compatible(typeOf(o), typeOf(inp))
++        );
++        if (ii >= 0) {
++            plan.push([oi, ii]);
++            usedIn.add(ii);
++            usedOut.add(oi);
++            nameCnt++;
++        }
++    });
++
++    // 第二轮：类型相同，一对一依次连接
++    outs.forEach((o, oi) => {
++        if (usedOut.has(oi)) return;
++        const ot = typeOf(o);
++        if (isWild(ot)) return;
++        const ii = ins.findIndex((inp, i) => free(i) && !isWild(typeOf(inp)) && compatible(ot, typeOf(inp)));
++        if (ii >= 0) {
++            plan.push([oi, ii]);
++            usedIn.add(ii);
++            usedOut.add(oi);
++            typeCnt++;
++        }
++    });
++
++    return { plan, score: nameCnt * 10 + typeCnt };
++}
++
++function getSelectedPair() {
++    const nodes = selectedNodes().filter((n) => n.outputs !== undefined);
++    return nodes.length === 2 ? nodes : null;
++}
++
++function quickConnect() {
++    const pair = getSelectedPair();
++    if (!pair) return;
++    let [a, b] = pair;
++    if (b.pos[0] < a.pos[0]) [a, b] = [b, a]; // 默认左边的作为源
++
++    const ab = planConnections(a, b);
++    const ba = planConnections(b, a);
++    let src = a,
++        dst = b,
++        best = ab;
++    if (ba.score > ab.score) {
++        src = b;
++        dst = a;
++        best = ba;
++    }
++
++    if (!best.plan.length) {
++        toast("没有找到可以连接的端口（已有连线的输入口会被跳过）");
++        return;
++    }
++    withUndo(() => {
++        for (const [oi, ii] of best.plan) src.connect(oi, dst, ii);
++    });
++}
++
++export function onKeyDown(e) {
++    if (!matchCombo(e, getCombo(K.connect, "F"))) return false;
++    if (!getSelectedPair()) return false; // 仅在选中两个节点时覆盖默认的「专注模式」
++    swallow(e);
++    if (!e.repeat) quickConnect();
++    return true;
++}
+diff --git a/web/qt/stretch.js b/web/qt/stretch.js
+new file mode 100644
+index 0000000..1d6c068
+--- /dev/null
++++ b/web/qt/stretch.js
+@@ -0,0 +1,49 @@
++/**
++ * 功能 5：按住 Alt+S 并移动鼠标。
++ *   - 上下：所有选中节点的高度统一到最高者
++ *   - 左右：所有选中节点的宽度统一到最宽者
++ * 折叠的节点会被跳过；比较的是节点主体尺寸（不含标题栏）。
++ */
++import { K, KEY_TIP, selectedNodes, withUndo } from "./core.js";
++import { axisOf, createHoldGesture } from "./gesture.js";
++import { stretchTarget } from "./layout.js";
++
++export const settings = [
++    {
++        id: K.stretch,
++        name: "QuickTools：拉伸手势快捷键（按住 + 移动鼠标：上下统一高，左右统一宽）",
++        type: "text",
++        defaultValue: "Alt+S",
++        tooltip: KEY_TIP,
++    },
++];
++
++// axis: "h" 统一高度（取最高者），"w" 统一宽度（取最宽者）
++function stretchNodes(axis) {
++    const idx = axis === "h" ? 1 : 0;
++    const nodes = selectedNodes().filter((n) => n.size && !n.flags?.collapsed);
++    if (nodes.length < 2) return;
++    const target = stretchTarget(
++        nodes.map((n) => n.size),
++        idx
++    );
++    const todo = nodes.filter((n) => n.size[idx] !== target);
++    if (!todo.length) return;
++    withUndo(() => {
++        for (const n of todo) {
++            const size = [n.size[0], n.size[1]];
++            size[idx] = target;
++            if (typeof n.setSize === "function") n.setSize(size);
++            else n.size = size;
++        }
++    });
++}
++
++export const gesture = createHoldGesture({
++    settingId: K.stretch,
++    defaultCombo: "Alt+S",
++    onStep: (dx, dy) => stretchNodes(axisOf(dx, dy)),
++});
++
++export const install = () => gesture.install();
++export const onKeyDown = (e) => gesture.onKeyDown(e);
+diff --git a/web/quick_tools.js b/web/quick_tools.js
+index 57e4bcd..d1be5a9 100644
+--- a/web/quick_tools.js
++++ b/web/quick_tools.js
+@@ -1,1097 +1,40 @@
+-import { app } from "../../scripts/app.js";
+-
+ /**
+- * ComfyUI-QuickTools
+- *  1. 修饰键(默认 Ctrl) + 右键拖动：画切割线，松开后切断沿途连线
+- *  2. Q：弹出「收藏节点」简约菜单；选择后节点左上角跟随鼠标，左键点击放置
+- *  3. F：选中两个节点后快速连接（先按端口名，再按类型）
+- *  4. 按住 Alt+Q 并向某方向移动鼠标：把选中节点向该方向对齐；若已排成一竖条/一横条，则沿该方向等间距排开；
+- *     错开的节点对齐后自动「挤开」；被完全盖住的节点会跟随盖住它的节点移动
+- *  5. 按住 Alt+S 并移动鼠标：上下 = 把选中节点的高拉伸到最高者；左右 = 把宽拉伸到最宽者
++ * ComfyUI-QuickTools —— 入口文件：只负责把各功能模块装配起来。
++ *
++ *  1. cutLinks     修饰键 + 右键拖动：画切割线，切断沿途连线
++ *  2. favMenu      Q：收藏节点菜单，选中后跟随鼠标放置
++ *  3. quickConnect F：选中两个节点后快速连接
++ *  4. align        按住 Alt+Q + 移动鼠标：对齐 / 等间距排开 / 挤开
++ *  5. stretch      按住 Alt+S + 移动鼠标：统一高 / 宽
+  *
+  * 所有快捷键与间距都可在 ComfyUI 设置面板中修改（搜索 QuickTools）。
++ * 目录说明见 README.md。
+  */
+-
+-const LG = () => globalThis.LiteGraph;
+-
+-/* ------------------------------------------------------------------ */
+-/* 设置                                                                */
+-/* ------------------------------------------------------------------ */
+-
+-const K = {
+-    fav: "QuickTools.Key.FavMenu",
+-    connect: "QuickTools.Key.QuickConnect",
+-    align: "QuickTools.Key.Align",
+-    stretch: "QuickTools.Key.Stretch",
+-    cutMod: "QuickTools.Cut.Modifier",
+-    gap: "QuickTools.Align.Gap",
+-    threshold: "QuickTools.Align.Threshold",
+-};
+-
+-function getSetting(id, def) {
+-    let v;
+-    try {
+-        v = app.extensionManager.setting.get(id);
+-    } catch {}
+-    if (v === undefined || v === null) {
+-        try {
+-            v = app.ui.settings.getSettingValue(id);
+-        } catch {}
+-    }
+-    return v === undefined || v === null ? def : v;
+-}
+-
+-function numSetting(id, def) {
+-    const n = Number(getSetting(id, def));
+-    return Number.isFinite(n) ? n : def;
+-}
+-
+-// "Alt+Q" -> { ctrl, alt, shift, meta, key }
+-function parseCombo(str) {
+-    if (!str || typeof str !== "string") return null;
+-    const parts = str
+-        .split("+")
+-        .map((s) => s.trim().toLowerCase())
+-        .filter(Boolean);
+-    const c = { ctrl: false, alt: false, shift: false, meta: false, key: "" };
+-    for (const p of parts) {
+-        if (p === "ctrl" || p === "control") c.ctrl = true;
+-        else if (p === "alt" || p === "option") c.alt = true;
+-        else if (p === "shift") c.shift = true;
+-        else if (["meta", "cmd", "command", "win"].includes(p)) c.meta = true;
+-        else c.key = p;
+-    }
+-    return c.key ? c : null;
+-}
+-
+-function matchCombo(e, c) {
+-    if (!c) return false;
+-    if (e.ctrlKey !== c.ctrl || e.altKey !== c.alt || e.shiftKey !== c.shift || e.metaKey !== c.meta) return false;
+-    const k = c.key;
+-    const code = (e.code || "").toLowerCase();
+-    if (k.length === 1) {
+-        if (/[a-z]/.test(k)) return code === "key" + k; // 用物理键位，避免 Mac 上 Alt+Q 变成 œ
+-        if (/[0-9]/.test(k)) return code === "digit" + k || code === "numpad" + k;
+-        return e.key === k;
+-    }
+-    return code === k || (e.key || "").toLowerCase() === k;
+-}
+-
+-const getCombo = (id, def) => parseCombo(getSetting(id, def));
+-
+-const KEY_TIP = "格式如 Q、F、Alt+Q、Ctrl+Shift+E；留空表示禁用";
+-
+-/* ------------------------------------------------------------------ */
+-/* 公共工具                                                            */
+-/* ------------------------------------------------------------------ */
+-
+-const mouse = { x: window.innerWidth / 2, y: window.innerHeight / 2 };
+-
+-function getCanvasEl() {
+-    return app.canvas?.canvas;
+-}
+-
+-function getGraph() {
+-    return app.canvas?.graph ?? app.graph;
+-}
+-
+-function clientToGraph(cx, cy) {
+-    const c = app.canvas;
+-    const rect = c.canvas.getBoundingClientRect();
+-    const ds = c.ds;
+-    return [(cx - rect.left) / ds.scale - ds.offset[0], (cy - rect.top) / ds.scale - ds.offset[1]];
+-}
+-
+-function toast(detail, severity = "warn") {
+-    try {
+-        app.extensionManager.toast.add({ severity, summary: "QuickTools", detail, life: 2500 });
+-    } catch {
+-        console.log("[QuickTools]", detail);
+-    }
+-}
+-
+-function isTyping(e) {
+-    const t = e.target;
+-    if (!t || !t.tagName) return false;
+-    const tag = t.tagName;
+-    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || t.isContentEditable;
+-}
+-
+-function swallow(e) {
+-    e.preventDefault();
+-    e.stopImmediatePropagation();
+-}
+-
+-function withUndo(fn) {
+-    const graph = getGraph();
+-    graph.beforeChange?.();
+-    try {
+-        fn();
+-    } finally {
+-        graph.afterChange?.();
+-        app.canvas.setDirty(true, true);
+-    }
+-}
+-
+-function selectedNodes() {
+-    return Object.values(app.canvas?.selected_nodes || {}).filter((n) => n && n.pos);
+-}
+-
+-function titleH(node) {
+-    const mode = node.constructor?.title_mode ?? node.title_mode;
+-    return mode === LG().NO_TITLE ? 0 : LG().NODE_TITLE_HEIGHT ?? 30;
+-}
+-
+-// 节点的可视矩形（含标题栏）
+-function boundsOf(node) {
+-    const th = titleH(node);
+-    const collapsed = !!node.flags?.collapsed;
+-    const w = collapsed ? node._collapsed_width || LG().NODE_COLLAPSED_WIDTH || 80 : node.size[0];
+-    const h = collapsed ? th : node.size[1] + th;
+-    return { x: node.pos[0], y: node.pos[1] - th, w, h };
+-}
+-
+-/* ------------------------------------------------------------------ */
+-/* 状态                                                                */
+-/* ------------------------------------------------------------------ */
+-
+-// hits: 切割线扫过的连线 id -> { link, bright(高亮颜色) }
+-const cut = { active: false, pts: [], overlay: null, ctx: null, endedAt: 0, hits: new Map() };
+-const placing = { node: null, pending: false };
+-const align = { active: false, combo: null, code: "", ox: 0, oy: 0 };
+-const stretch = { active: false, combo: null, code: "", ox: 0, oy: 0 };
+-
+-/* ------------------------------------------------------------------ */
+-/* 全局指针移动：记录鼠标 / 切割线 / 放置跟随 / 对齐手势                   */
+-/* ------------------------------------------------------------------ */
+-
+-window.addEventListener(
+-    "pointermove",
+-    (e) => {
+-        mouse.x = e.clientX;
+-        mouse.y = e.clientY;
+-
+-        if (placing.node) followMouse(e.clientX, e.clientY);
+-
+-        if (cut.active) {
+-            const last = cut.pts[cut.pts.length - 1];
+-            if (Math.hypot(e.clientX - last[0], e.clientY - last[1]) >= 3) {
+-                cut.pts.push([e.clientX, e.clientY]);
+-                drawOverlay();
+-                hitSegment(clientToGraph(last[0], last[1]), clientToGraph(e.clientX, e.clientY));
+-            }
+-        }
+-
+-        if (align.active) {
+-            const dx = e.clientX - align.ox;
+-            const dy = e.clientY - align.oy;
+-            if (Math.hypot(dx, dy) >= Math.max(5, numSetting(K.threshold, 40))) {
+-                const dir = Math.abs(dx) >= Math.abs(dy) ? (dx < 0 ? "left" : "right") : dy < 0 ? "up" : "down";
+-                align.ox = e.clientX;
+-                align.oy = e.clientY;
+-                withUndo(() => alignNodes(dir));
+-            }
+-        }
+-
+-        if (stretch.active) {
+-            const dx = e.clientX - stretch.ox;
+-            const dy = e.clientY - stretch.oy;
+-            if (Math.hypot(dx, dy) >= Math.max(5, numSetting(K.threshold, 40))) {
+-                const axis = Math.abs(dx) >= Math.abs(dy) ? "w" : "h";
+-                stretch.ox = e.clientX;
+-                stretch.oy = e.clientY;
+-                stretchNodes(axis);
+-            }
+-        }
+-    },
+-    true
+-);
+-
+-/* ------------------------------------------------------------------ */
+-/* 1. 修饰键 + 右键 切割连线                                            */
+-/* ------------------------------------------------------------------ */
+-
+-function cutModHeld(e) {
+-    const m = getSetting(K.cutMod, "Ctrl");
+-    if (m === "Alt") return e.altKey;
+-    if (m === "Shift") return e.shiftKey;
+-    return e.ctrlKey;
+-}
+-
+-function startOverlay() {
+-    const o = document.createElement("canvas");
+-    o.width = window.innerWidth;
+-    o.height = window.innerHeight;
+-    Object.assign(o.style, {
+-        position: "fixed",
+-        left: "0",
+-        top: "0",
+-        width: "100vw",
+-        height: "100vh",
+-        pointerEvents: "none",
+-        zIndex: "9999",
+-    });
+-    document.body.appendChild(o);
+-    cut.overlay = o;
+-    cut.ctx = o.getContext("2d");
+-}
+-
+-function drawOverlay() {
+-    const { ctx, overlay, pts } = cut;
+-    if (!ctx) return;
+-    ctx.clearRect(0, 0, overlay.width, overlay.height);
+-    ctx.beginPath();
+-    pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+-    ctx.strokeStyle = "#ffffff";
+-    ctx.lineWidth = 2;
+-    ctx.setLineDash([6, 4]);
+-    ctx.shadowColor = "rgba(0,0,0,0.7)"; // 浅色背景下也能看清
+-    ctx.shadowBlur = 2;
+-    ctx.stroke();
+-}
+-
+-function segIntersect(p1, p2, p3, p4) {
+-    const rx = p2[0] - p1[0],
+-        ry = p2[1] - p1[1];
+-    const sx = p4[0] - p3[0],
+-        sy = p4[1] - p3[1];
+-    const d = rx * sy - ry * sx;
+-    if (d === 0) return false;
+-    const qx = p3[0] - p1[0],
+-        qy = p3[1] - p1[1];
+-    const t = (qx * sy - qy * sx) / d;
+-    const u = (qx * ry - qy * rx) / d;
+-    return t >= 0 && t <= 1 && u >= 0 && u <= 1;
+-}
+-
+-// 按当前连线渲染模式，估算一条连线的折线路径（图坐标）
+-function linkPath(a, b, mode) {
+-    const lg = LG();
+-    if (mode === lg.LINEAR_LINK) {
+-        return [a, [a[0] + 15, a[1]], [b[0] - 15, b[1]], b];
+-    }
+-    if (mode === lg.STRAIGHT_LINK) {
+-        const mx = (a[0] + b[0]) / 2;
+-        return [a, [a[0] + 10, a[1]], [mx, a[1]], [mx, b[1]], [b[0] - 10, b[1]], b];
+-    }
+-    const dist = Math.hypot(b[0] - a[0], b[1] - a[1]);
+-    const c1 = [a[0] + dist * 0.25, a[1]];
+-    const c2 = [b[0] - dist * 0.25, b[1]];
+-    const out = [];
+-    const N = 32;
+-    for (let i = 0; i <= N; i++) {
+-        const t = i / N,
+-            m = 1 - t;
+-        out.push([
+-            m * m * m * a[0] + 3 * m * m * t * c1[0] + 3 * m * t * t * c2[0] + t * t * t * b[0],
+-            m * m * m * a[1] + 3 * m * m * t * c1[1] + 3 * m * t * t * c2[1] + t * t * t * b[1],
+-        ]);
+-    }
+-    return out;
+-}
+-
+-/* ---- 连线命中检测 / 高亮 / 断开（兼容子图的输入输出节点） ---- */
+-
+-let scratchCtx = null;
+-function getScratch() {
+-    if (!scratchCtx) scratchCtx = document.createElement("canvas").getContext("2d");
+-    return scratchCtx;
+-}
+-
+-// 当前画布上正在渲染的连线（子图内部同样适用，包括连到子图输入/输出的线）
+-function visibleLinks() {
+-    const out = [];
+-    const set = app.canvas?.renderedPaths;
+-    if (!set || typeof set[Symbol.iterator] !== "function") return out;
+-    for (const seg of set) {
+-        if (seg && seg.origin_id !== undefined && seg.target_id !== undefined) out.push(seg);
+-    }
+-    return out;
+-}
+-
+-function liveLink(link) {
+-    const links = getGraph()?.links;
+-    if (!links) return false;
+-    return links instanceof Map ? links.get(link.id) === link : links[link.id] === link;
+-}
+-
+-function parseColor(c) {
+-    if (typeof c !== "string") return null;
+-    let m = c.trim().match(/^#([0-9a-f]{3})$/i);
+-    if (m) return m[1].split("").map((h) => parseInt(h + h, 16));
+-    m = c.trim().match(/^#([0-9a-f]{6})/i);
+-    if (m) return [0, 2, 4].map((i) => parseInt(m[1].slice(i, i + 2), 16));
+-    m = c.match(/rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/i);
+-    if (m) return [+m[1], +m[2], +m[3]];
+-    return null;
+-}
+-
+-function lighten(c) {
+-    const rgb = parseColor(c);
+-    if (!rgb) return "#ffffff";
+-    return "rgb(" + rgb.map((v) => Math.round(v + (255 - v) * 0.6)).join(",") + ")";
+-}
+-
+-function markHit(link) {
+-    if (cut.hits.has(link.id)) return;
+-    const canvas = app.canvas;
+-    const typeColor = canvas.constructor?.link_type_colors?.[link.type];
+-    const base = link.color || typeColor || canvas.default_link_color;
+-    cut.hits.set(link.id, { link, bright: lighten(base) });
+-    canvas.setDirty(true, true);
+-}
+-
+-function restoreHits() {
+-    app.canvas?.setDirty(true, true);
+-}
+-
+-// 新版前端渲染连线时不读取 link.color，只认 renderLink 的 color 参数，
+-// 所以包一层 renderLink：被切割线扫到的连线用更亮的颜色绘制（仍在节点下方，无需改动数据）
+-function installLinkHook() {
+-    const canvas = app.canvas;
+-    if (!canvas || canvas.__qtLinkHook || typeof canvas.renderLink !== "function") return;
+-    const orig = canvas.renderLink;
+-    canvas.renderLink = function (ctx, a, b, link, skip_border, flow, color, ...rest) {
+-        if (link && cut.hits.size && (color === null || color === undefined)) {
+-            const h = cut.hits.get(link.id);
+-            if (h) color = h.bright;
+-        }
+-        return orig.call(this, ctx, a, b, link, skip_border, flow, color, ...rest);
+-    };
+-    canvas.__qtLinkHook = true;
+-}
+-
+-// 兜底：没有 Path2D 时按两端节点位置估算折线（只适用于普通节点之间的线）
+-function fallbackHit(link, p, q) {
+-    const graph = getGraph();
+-    const o = graph.getNodeById(link.origin_id);
+-    const t = graph.getNodeById(link.target_id);
+-    if (!o || !t) return false;
+-    const a = o.getConnectionPos(false, link.origin_slot, [0, 0]);
+-    const b = t.getConnectionPos(true, link.target_slot, [0, 0]);
+-    if (!a || !b) return false;
+-    const path = linkPath([a[0], a[1]], [b[0], b[1]], app.canvas.links_render_mode);
+-    for (let i = 0; i < path.length - 1; i++) {
+-        if (segIntersect(path[i], path[i + 1], p, q)) return true;
+-    }
+-    return false;
+-}
+-
+-// 检测图坐标系下线段 p→q 经过了哪些连线
+-function hitSegment(p, q) {
+-    const canvas = app.canvas;
+-    if (canvas.links_render_mode === LG().HIDDEN_LINK) return;
+-    const ctx = getScratch();
+-    ctx.lineWidth = (canvas.connections_width || 3) + 7;
+-    const n = Math.max(1, Math.ceil(Math.hypot(q[0] - p[0], q[1] - p[1]) / 3));
+-
+-    for (const link of visibleLinks()) {
+-        if (cut.hits.has(link.id)) continue;
+-        let hit = false;
+-        if (link.path) {
+-            for (let i = 0; i <= n && !hit; i++) {
+-                const t = i / n;
+-                hit = ctx.isPointInStroke(link.path, p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t);
+-            }
+-        } else {
+-            hit = fallbackHit(link, p, q);
+-        }
+-        if (hit) markHit(link);
+-    }
+-}
+-
+-function disconnectLink(graph, link) {
+-    const target = graph.getNodeById(link.target_id);
+-    if (target) {
+-        target.disconnectInput(link.target_slot); // 起点是子图输入时同样由它处理
+-        return;
+-    }
+-    // 目标是子图的输出节点
+-    const slot = graph.outputNode?.slots?.[link.target_slot];
+-    if (slot?.disconnect) {
+-        slot.disconnect();
+-        return;
+-    }
+-    graph.removeLink?.(link.id);
+-}
+-
+-function endCut(doCut) {
+-    if (!cut.active) return;
+-    cut.active = false;
+-    cut.endedAt = performance.now();
+-    cut.overlay?.remove();
+-    cut.overlay = null;
+-    cut.ctx = null;
+-    cut.pts = [];
+-
+-    const links = [...cut.hits.values()].map((h) => h.link);
+-    cut.hits.clear();
+-    restoreHits();
+-
+-    if (!doCut || !links.length) return;
+-    const graph = getGraph();
+-    withUndo(() => {
+-        for (const link of links) {
+-            if (liveLink(link)) disconnectLink(graph, link);
+-        }
+-    });
+-}
+-
+-window.addEventListener(
+-    "pointerdown",
+-    (e) => {
+-        if (e.button === 2 && cutModHeld(e) && e.target === getCanvasEl()) {
+-            swallow(e);
+-            cut.active = true;
+-            cut.pts = [[e.clientX, e.clientY]];
+-            cut.hits.clear();
+-            installLinkHook();
+-            startOverlay();
+-        }
+-    },
+-    true
+-);
+-
+-window.addEventListener(
+-    "pointerup",
+-    (e) => {
+-        if (cut.active && e.button === 2) {
+-            swallow(e);
+-            endCut(true);
+-        }
+-    },
+-    true
+-);
+-
+-window.addEventListener("pointercancel", () => endCut(false), true);
+-window.addEventListener("blur", () => {
+-    endCut(false);
+-    align.active = false;
+-    stretch.active = false;
+-});
+-
+-// 吞掉切割过程中产生的兼容鼠标事件和右键菜单
+-for (const type of ["mousedown", "mouseup", "auxclick", "contextmenu"]) {
+-    window.addEventListener(
+-        type,
+-        (e) => {
+-            if (cut.active || performance.now() - cut.endedAt < 400) {
+-                if (type === "contextmenu" || e.button === 2) swallow(e);
+-            }
+-        },
+-        true
+-    );
+-}
+-
+-/* ------------------------------------------------------------------ */
+-/* 2. Q 键：收藏节点菜单 + 跟随鼠标放置                                   */
+-/* ------------------------------------------------------------------ */
+-
+-let menuEl = null;
+-let menuItems = []; // { type, el }
+-let menuActive = 0;
+-
+-function getBookmarks() {
+-    const keys = ["Comfy.NodeLibrary.Bookmarks.V2", "Comfy.NodeLibrary.Bookmarks"];
+-    for (const key of keys) {
+-        let v;
+-        try {
+-            v = app.extensionManager.setting.get(key);
+-        } catch {}
+-        if (!v) {
+-            try {
+-                v = app.ui.settings.getSettingValue(key);
+-            } catch {}
+-        }
+-        if (Array.isArray(v) && v.length) return v;
+-    }
+-    return [];
+-}
+-
+-function collectFavorites() {
+-    const groups = new Map();
+-    const reg = LG().registered_node_types || {};
+-    for (const b of getBookmarks()) {
+-        if (typeof b !== "string" || b.endsWith("/")) continue; // 跳过文件夹条目
+-        const i = b.lastIndexOf("/");
+-        const folder = i >= 0 ? b.slice(0, i) : "";
+-        const type = i >= 0 ? b.slice(i + 1) : b;
+-        const cls = reg[type];
+-        if (!cls) continue; // 节点未安装
+-        const title = cls.title || cls.display_name || type;
+-        if (!groups.has(folder)) groups.set(folder, []);
+-        groups.get(folder).push({ type, title });
+-    }
+-    return [...groups.entries()].sort((a, b) => (a[0] === "" ? -1 : b[0] === "" ? 1 : 0));
+-}
+-
+-function setActive(i) {
+-    if (!menuItems.length) return;
+-    menuActive = (i + menuItems.length) % menuItems.length;
+-    menuItems.forEach((it, idx) => {
+-        it.el.style.background = idx === menuActive ? "#262626" : "transparent";
+-    });
+-    menuItems[menuActive].el.scrollIntoView({ block: "nearest" });
+-}
+-
+-function closeMenu() {
+-    menuEl?.remove();
+-    menuEl = null;
+-    menuItems = [];
+-}
+-
+-// 让节点左上角（含标题栏）跟随鼠标
+-function followMouse(cx, cy) {
+-    const n = placing.node;
+-    if (!n) return;
+-    const [gx, gy] = clientToGraph(cx, cy);
+-    n.pos[0] = gx;
+-    n.pos[1] = gy + titleH(n);
+-    app.canvas.setDirty(true, true);
+-}
+-
+-function startPlacing(node) {
+-    getGraph().add(node);
+-    placing.node = node;
+-    followMouse(mouse.x, mouse.y);
+-}
+-
+-function finishPlacing(e) {
+-    const node = placing.node;
+-    if (!node) return;
+-    followMouse(e.clientX, e.clientY);
+-    placing.node = null;
+-    placing.pending = true;
+-    setTimeout(() => (placing.pending = false), 500);
+-    const canvas = app.canvas;
+-    canvas.deselectAll?.();
+-    if (canvas.selectNode) canvas.selectNode(node);
+-    else canvas.select?.(node);
+-    getGraph().afterChange?.();
+-    canvas.setDirty(true, true);
+-}
+-
+-function cancelPlacing() {
+-    const node = placing.node;
+-    if (!node) return;
+-    placing.node = null;
+-    getGraph().remove(node);
+-    app.canvas.setDirty(true, true);
+-}
+-
+-// 放置模式：左键按下即放置，并吞掉这次点击的后续事件
+-window.addEventListener(
+-    "pointerdown",
+-    (e) => {
+-        if (placing.node && e.button === 0) {
+-            swallow(e);
+-            finishPlacing(e);
+-        }
+-    },
+-    true
+-);
+-for (const type of ["mousedown", "pointerup", "mouseup", "click"]) {
+-    window.addEventListener(
+-        type,
+-        (e) => {
+-            if (placing.pending && e.button === 0) {
+-                swallow(e);
+-                if (type === "click") placing.pending = false;
+-            }
+-        },
+-        true
+-    );
+-}
+-
+-function addNodeFromMenu(type) {
+-    closeMenu();
+-    const node = LG().createNode(type);
+-    if (!node) {
+-        toast(`无法创建节点：${type}`);
+-        return;
+-    }
+-    startPlacing(node);
+-}
+-
+-function openMenu() {
+-    closeMenu();
+-
+-    const el = document.createElement("div");
+-    Object.assign(el.style, {
+-        position: "fixed",
+-        zIndex: "10000",
+-        minWidth: "200px",
+-        maxWidth: "320px",
+-        maxHeight: "60vh",
+-        overflowY: "auto",
+-        background: "#000",
+-        border: "1px solid #333",
+-        borderRadius: "6px",
+-        padding: "4px",
+-        boxShadow: "0 6px 24px rgba(0,0,0,.6)",
+-        font: "13px/1.4 system-ui, sans-serif",
+-        color: "#ddd",
+-        userSelect: "none",
+-    });
+-
+-    const groups = collectFavorites();
+-    if (!groups.length) {
+-        const empty = document.createElement("div");
+-        empty.textContent = "暂无收藏节点（在节点库中点星标/书签收藏）";
+-        Object.assign(empty.style, { padding: "8px 10px", color: "#888" });
+-        el.appendChild(empty);
+-    }
+-
+-    for (const [folder, list] of groups) {
+-        if (folder) {
+-            const h = document.createElement("div");
+-            h.textContent = folder;
+-            Object.assign(h.style, { padding: "6px 10px 2px", fontSize: "11px", color: "#777" });
+-            el.appendChild(h);
+-        }
+-        for (const { type, title } of list) {
+-            const row = document.createElement("div");
+-            row.textContent = title;
+-            row.title = type;
+-            Object.assign(row.style, {
+-                padding: "5px 10px",
+-                borderRadius: "4px",
+-                cursor: "pointer",
+-                whiteSpace: "nowrap",
+-                overflow: "hidden",
+-                textOverflow: "ellipsis",
+-            });
+-            const idx = menuItems.length;
+-            row.addEventListener("mouseenter", () => setActive(idx));
+-            row.addEventListener("click", () => addNodeFromMenu(type));
+-            el.appendChild(row);
+-            menuItems.push({ type, el: row });
+-        }
+-    }
+-
+-    document.body.appendChild(el);
+-    menuEl = el;
+-
+-    const w = el.offsetWidth,
+-        h = el.offsetHeight;
+-    el.style.left = Math.max(8, Math.min(mouse.x, window.innerWidth - w - 8)) + "px";
+-    el.style.top = Math.max(8, Math.min(mouse.y, window.innerHeight - h - 8)) + "px";
+-    setActive(0);
+-}
+-
+-// 点击菜单外部关闭
+-window.addEventListener(
+-    "pointerdown",
+-    (e) => {
+-        if (menuEl && !menuEl.contains(e.target)) closeMenu();
+-    },
+-    true
+-);
+-
+-/* ------------------------------------------------------------------ */
+-/* 3. F 键：快速连接两个选中节点                                         */
+-/* ------------------------------------------------------------------ */
+-
+-const typeOf = (s) => String(s?.type ?? "*");
+-const isWild = (t) => t === "*" || t === "";
+-
+-function compatible(a, b) {
+-    const lg = LG();
+-    if (lg?.isValidConnection) return lg.isValidConnection(a, b);
+-    return a === b || isWild(a) || isWild(b);
+-}
+-
+-function planConnections(src, dst) {
+-    const outs = src.outputs || [];
+-    const ins = dst.inputs || [];
+-    const usedIn = new Set();
+-    const usedOut = new Set();
+-    const plan = [];
+-    let nameCnt = 0;
+-    let typeCnt = 0;
+-    const free = (i) => ins[i].link == null && !usedIn.has(i);
+-
+-    // 第一轮：端口名称相同（忽略大小写）
+-    outs.forEach((o, oi) => {
+-        const on = String(o.name ?? "").toLowerCase();
+-        const ii = ins.findIndex(
+-            (inp, i) => free(i) && String(inp.name ?? "").toLowerCase() === on && compatible(typeOf(o), typeOf(inp))
+-        );
+-        if (ii >= 0) {
+-            plan.push([oi, ii]);
+-            usedIn.add(ii);
+-            usedOut.add(oi);
+-            nameCnt++;
+-        }
+-    });
+-
+-    // 第二轮：类型相同，一对一依次连接
+-    outs.forEach((o, oi) => {
+-        if (usedOut.has(oi)) return;
+-        const ot = typeOf(o);
+-        if (isWild(ot)) return;
+-        const ii = ins.findIndex((inp, i) => free(i) && !isWild(typeOf(inp)) && compatible(ot, typeOf(inp)));
+-        if (ii >= 0) {
+-            plan.push([oi, ii]);
+-            usedIn.add(ii);
+-            usedOut.add(oi);
+-            typeCnt++;
+-        }
+-    });
+-
+-    return { plan, score: nameCnt * 10 + typeCnt };
+-}
+-
+-function getSelectedPair() {
+-    const nodes = selectedNodes().filter((n) => n.outputs !== undefined);
+-    return nodes.length === 2 ? nodes : null;
+-}
+-
+-function quickConnect() {
+-    const pair = getSelectedPair();
+-    if (!pair) return;
+-    let [a, b] = pair;
+-    if (b.pos[0] < a.pos[0]) [a, b] = [b, a];
+-
+-    const ab = planConnections(a, b);
+-    const ba = planConnections(b, a);
+-    let src = a,
+-        dst = b,
+-        best = ab;
+-    if (ba.score > ab.score) {
+-        src = b;
+-        dst = a;
+-        best = ba;
+-    }
+-
+-    if (!best.plan.length) {
+-        toast("没有找到可以连接的端口（已有连线的输入口会被跳过）");
+-        return;
+-    }
+-    withUndo(() => {
+-        for (const [oi, ii] of best.plan) src.connect(oi, dst, ii);
+-    });
+-}
+-
+-/* ------------------------------------------------------------------ */
+-/* 4. Alt+Q + 鼠标方向：对齐 / 等间距排开 / 挤开                          */
+-/* ------------------------------------------------------------------ */
+-
+-/**
+- * 一维“挤开”：items 沿 k 轴（尺寸为 sz）保持顺序，相邻至少间隔 gap，
+- * 并使总位移最小（重叠的一组会向上/下或左/右各自就近分开）。
+- */
+-function separate(items, k, sz, gap) {
+-    const sorted = [...items].sort((a, b) => a[k] - b[k]);
+-    const clusters = [];
+-    const recalc = (c) => {
+-        const last = c.items[c.items.length - 1];
+-        c.total = last.off + last.it[sz];
+-        c.pos = c.items.reduce((s, e) => s + (e.it[k] - e.off), 0) / c.items.length;
+-    };
+-    for (const it of sorted) {
+-        const c = { items: [{ it, off: 0 }] };
+-        recalc(c);
+-        clusters.push(c);
+-        while (clusters.length > 1) {
+-            const cur = clusters[clusters.length - 1];
+-            const prev = clusters[clusters.length - 2];
+-            if (prev.pos + prev.total + gap <= cur.pos) break;
+-            for (const e of cur.items) {
+-                e.off += prev.total + gap;
+-                prev.items.push(e);
+-            }
+-            clusters.pop();
+-            recalc(prev);
+-        }
+-    }
+-    const result = new Map();
+-    for (const c of clusters) for (const e of c.items) result.set(e.it, c.pos + e.off);
+-    for (const [it, v] of result) it[k] = v;
+-}
+-
+-/**
+- * 找出被其他选中节点完全盖住的“隐藏节点”（只在选中节点内查找）。
+- * 返回根节点列表；每个 item 会得到 root 字段，隐藏节点的 root 是最外层盖住它的节点。
+- */
+-function groupHidden(items) {
+-    const order = new Map();
+-    (getGraph()?._nodes || []).forEach((n, i) => order.set(n, i));
+-    const T = 1; // 容差，避免 1px 误差
+-    const inside = (a, b) => b.x >= a.x - T && b.y >= a.y - T && b.x + b.w <= a.x + a.w + T && b.y + b.h <= a.y + a.h + T;
+-    // a 盖住 b；两者完全重合时，画在上层（后绘制）的那个算父节点
+-    const covers = (a, b) => inside(a, b) && (!inside(b, a) || (order.get(a.n) ?? 0) > (order.get(b.n) ?? 0));
+-
+-    for (const b of items) {
+-        let p = null;
+-        for (const a of items) {
+-            if (a === b || !covers(a, b)) continue;
+-            if (!p || a.w * a.h < p.w * p.h) p = a; // 选面积最小的盖住者
+-        }
+-        b.parent = p;
+-    }
+-    const roots = [];
+-    for (const b of items) {
+-        let r = b;
+-        for (let guard = 0; r.parent && guard < 1000; guard++) r = r.parent;
+-        b.root = r;
+-        if (r === b) roots.push(b);
+-    }
+-    return roots;
+-}
+-
+-// 是否排成“一条”：取最宽（竖条）/最高（横条）的节点，其余节点都落在它的范围内
+-function isStrip(roots, vertical) {
+-    const lo = vertical ? "x" : "y";
+-    const sz = vertical ? "w" : "h";
+-    const W = roots.reduce((m, i) => (i[sz] > m[sz] ? i : m));
+-    return roots.every((i) => i[lo] >= W[lo] - 1 && i[lo] + i[sz] <= W[lo] + W[sz] + 1);
+-}
+-
+-// 等间距排开：往 dir 方向靠，以该方向最靠边的节点为起点依次贴紧
+-function packStrip(roots, dir, gap) {
+-    const vertical = dir === "up" || dir === "down";
+-    const pos = vertical ? "y" : "x";
+-    const sz = vertical ? "h" : "w";
+-    const k = vertical ? "ny" : "nx";
+-    const sorted = [...roots].sort((a, b) => a[pos] - b[pos]);
+-    if (dir === "up" || dir === "left") {
+-        let cur = sorted[0][pos];
+-        for (const it of sorted) {
+-            it[k] = cur;
+-            cur += it[sz] + gap;
+-        }
+-    } else {
+-        let cur = Math.max(...sorted.map((i) => i[pos] + i[sz]));
+-        for (let j = sorted.length - 1; j >= 0; j--) {
+-            const it = sorted[j];
+-            it[k] = cur - it[sz];
+-            cur = it[k] - gap;
+-        }
+-    }
+-}
+-
+-function alignNodes(dir) {
+-    const nodes = selectedNodes();
+-    if (nodes.length < 2) return;
+-    const gap = Math.max(0, numSetting(K.gap, 10));
+-
+-    const all = nodes.map((n) => {
+-        const b = boundsOf(n);
+-        return { n, x: b.x, y: b.y, w: b.w, h: b.h, nx: b.x, ny: b.y };
+-    });
+-    const items = groupHidden(all); // 只用根节点参与计算，隐藏节点最后跟随父节点
+-    if (items.length < 2) return;
+-
+-    const vertical = dir === "up" || dir === "down";
+-    if (isStrip(items, vertical)) {
+-        // 已经是一竖条/一横条：沿滑动方向等间距排开
+-        packStrip(items, dir, gap);
+-    } else {
+-        if (dir === "left") {
+-            const t = Math.min(...items.map((i) => i.x));
+-            items.forEach((i) => (i.nx = t));
+-        } else if (dir === "right") {
+-            const t = Math.max(...items.map((i) => i.x + i.w));
+-            items.forEach((i) => (i.nx = t - i.w));
+-        } else if (dir === "up") {
+-            const t = Math.min(...items.map((i) => i.y));
+-            items.forEach((i) => (i.ny = t));
+-        } else {
+-            const t = Math.max(...items.map((i) => i.y + i.h));
+-            items.forEach((i) => (i.ny = t - i.h));
+-        }
+-        // 左右对齐时在竖直方向挤开，上下对齐时在水平方向挤开
+-        if (dir === "left" || dir === "right") separate(items, "ny", "h", gap);
+-        else separate(items, "nx", "w", gap);
+-    }
+-
+-    // 隐藏节点保持与父节点的相对位置
+-    for (const i of all) {
+-        const r = i.root;
+-        i.n.pos[0] += r.nx - r.x;
+-        i.n.pos[1] += r.ny - r.y;
+-    }
+-}
+-
+-/* ------------------------------------------------------------------ */
+-/* 5. Alt+S + 鼠标方向：拉伸（统一高 / 宽）                              */
+-/* ------------------------------------------------------------------ */
+-
+-// axis: "h" 统一高度（取最高者），"w" 统一宽度（取最宽者）
+-function stretchNodes(axis) {
+-    const idx = axis === "h" ? 1 : 0;
+-    // 折叠的节点没有可见尺寸，跳过
+-    const nodes = selectedNodes().filter((n) => n.size && !n.flags?.collapsed);
+-    if (nodes.length < 2) return;
+-    const target = Math.max(...nodes.map((n) => n.size[idx]));
+-    const todo = nodes.filter((n) => n.size[idx] !== target);
+-    if (!todo.length) return;
+-    withUndo(() => {
+-        for (const n of todo) {
+-            const size = [n.size[0], n.size[1]];
+-            size[idx] = target;
+-            if (typeof n.setSize === "function") n.setSize(size);
+-            else n.size = size;
+-        }
+-    });
+-}
+-
+-/* ------------------------------------------------------------------ */
+-/* 键盘入口                                                            */
+-/* ------------------------------------------------------------------ */
+-
+-window.addEventListener(
+-    "keydown",
+-    (e) => {
+-        // 放置模式：Esc 取消
+-        if (placing.node) {
+-            if (e.code === "Escape") {
+-                swallow(e);
+-                cancelPlacing();
+-            }
+-            return;
+-        }
+-
+-        const favCombo = getCombo(K.fav, "Q");
+-
+-        // 菜单打开时的键盘操作
+-        if (menuEl) {
+-            if (e.code === "Escape" || matchCombo(e, favCombo)) {
+-                swallow(e);
+-                closeMenu();
+-            } else if (e.code === "ArrowDown") {
+-                swallow(e);
+-                setActive(menuActive + 1);
+-            } else if (e.code === "ArrowUp") {
+-                swallow(e);
+-                setActive(menuActive - 1);
+-            } else if (e.code === "Enter" || e.code === "NumpadEnter") {
+-                swallow(e);
+-                if (menuItems[menuActive]) addNodeFromMenu(menuItems[menuActive].type);
+-            }
+-            return;
+-        }
+-
+-        if (isTyping(e)) return;
+-
+-        // 对齐手势：按住期间屏蔽按键重复
+-        const alignCombo = getCombo(K.align, "Alt+Q");
+-        if (matchCombo(e, alignCombo)) {
+-            swallow(e);
+-            if (!e.repeat && !align.active && selectedNodes().length >= 2) {
+-                align.active = true;
+-                align.combo = alignCombo;
+-                align.code = e.code;
+-                align.ox = mouse.x;
+-                align.oy = mouse.y;
+-            }
+-            return;
+-        }
+-
+-        // 拉伸手势：按住期间屏蔽按键重复
+-        const stretchCombo = getCombo(K.stretch, "Alt+S");
+-        if (matchCombo(e, stretchCombo)) {
+-            swallow(e);
+-            if (!e.repeat && !stretch.active && selectedNodes().length >= 2) {
+-                stretch.active = true;
+-                stretch.combo = stretchCombo;
+-                stretch.code = e.code;
+-                stretch.ox = mouse.x;
+-                stretch.oy = mouse.y;
+-            }
+-            return;
+-        }
+-
+-        if (matchCombo(e, favCombo)) {
+-            swallow(e); // 覆盖默认的「队列侧边栏」快捷键
+-            if (!e.repeat) openMenu();
+-        } else if (matchCombo(e, getCombo(K.connect, "F"))) {
+-            if (getSelectedPair()) {
+-                swallow(e); // 仅在选中两个节点时覆盖默认的「专注模式」
+-                if (!e.repeat) quickConnect();
+-            }
+-        }
+-    },
+-    true
+-);
+-
+-window.addEventListener(
+-    "keyup",
+-    (e) => {
+-        for (const g of [align, stretch]) {
+-            if (!g.active) continue;
+-            const c = g.combo;
+-            if (
+-                e.code === g.code ||
+-                e.altKey !== c.alt ||
+-                e.ctrlKey !== c.ctrl ||
+-                e.shiftKey !== c.shift ||
+-                e.metaKey !== c.meta
+-            ) {
+-                g.active = false;
+-                swallow(e); // 避免松开 Alt 时浏览器菜单栏获得焦点
+-            }
+-        }
+-    },
+-    true
+-);
+-
+-/* ------------------------------------------------------------------ */
+-/* 注册扩展与设置项                                                      */
+-/* ------------------------------------------------------------------ */
++import { app, installMouseTracker } from "./qt/core.js";
++import * as align from "./qt/align.js";
++import * as cutLinks from "./qt/cutLinks.js";
++import * as favMenu from "./qt/favMenu.js";
++import { gestureSettings } from "./qt/gesture.js";
++import { installKeys } from "./qt/keys.js";
++import * as quickConnect from "./qt/quickConnect.js";
++import * as stretch from "./qt/stretch.js";
++
++// 注意顺序：鼠标位置跟踪必须最先安装
++installMouseTracker();
++cutLinks.install();
++favMenu.install();
++align.install();
++stretch.install();
++installKeys();
+ 
+ app.registerExtension({
+     name: "QuickTools.CutLinkFavMenuQuickConnect",
+     settings: [
+-        {
+-            id: K.fav,
+-            name: "QuickTools：收藏节点菜单快捷键",
+-            type: "text",
+-            defaultValue: "Q",
+-            tooltip: KEY_TIP,
+-        },
+-        {
+-            id: K.connect,
+-            name: "QuickTools：快速连接快捷键（选中两个节点时）",
+-            type: "text",
+-            defaultValue: "F",
+-            tooltip: KEY_TIP,
+-        },
+-        {
+-            id: K.align,
+-            name: "QuickTools：对齐手势快捷键（按住 + 移动鼠标）",
+-            type: "text",
+-            defaultValue: "Alt+Q",
+-            tooltip: KEY_TIP,
+-        },
+-        {
+-            id: K.stretch,
+-            name: "QuickTools：拉伸手势快捷键（按住 + 移动鼠标：上下统一高，左右统一宽）",
+-            type: "text",
+-            defaultValue: "Alt+S",
+-            tooltip: KEY_TIP,
+-        },
+-        {
+-            id: K.cutMod,
+-            name: "QuickTools：切割连线修饰键（+ 右键拖动）",
+-            type: "combo",
+-            options: ["Ctrl", "Alt", "Shift"],
+-            defaultValue: "Ctrl",
+-        },
+-        {
+-            id: K.gap,
+-            name: "QuickTools：对齐时的节点间距 (px)（等间距排开 / 挤开）",
+-            type: "number",
+-            defaultValue: 10,
+-            attrs: { min: 0, max: 200, step: 1 },
+-        },
+-        {
+-            id: K.threshold,
+-            name: "QuickTools：对齐 / 拉伸手势触发所需的鼠标移动距离 (px)",
+-            type: "number",
+-            defaultValue: 40,
+-            attrs: { min: 5, max: 400, step: 5 },
+-        },
++        ...favMenu.settings,
++        ...quickConnect.settings,
++        ...align.settings,
++        ...stretch.settings,
++        ...cutLinks.settings,
++        ...gestureSettings,
+     ],
+ });
+-- 
+2.43.0
+
